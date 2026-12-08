@@ -1,0 +1,22 @@
+// OpenCode 1.x project config. All code in this repo is written by Telnyx-hosted
+// models through the @telnyx/opencode plugin (Telnyx Inference).
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugin": ["@telnyx/opencode"],
+  // Default: fast and cheap. Use telnyx/zai-org/GLM-5.2 for multi-step, tool-heavy tasks.
+  "model": "telnyx/zai-org/GLM-5.3-Flash",
+  "autoupdate": false,
+  "permission": {
+    "edit": "allow",
+    "bash": {
+      "*": "allow",
+      "sudo *": "deny",
+      "rm -rf *": "deny",
+      "git push*": "deny",
+      "git reset --hard*": "deny",
+      "telnyx-edge delete-func*": "deny",
+      "telnyx-edge secrets *": "deny",
+      "telnyx-edge auth *": "deny"
+    }
+  }
+}
