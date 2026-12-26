@@ -16,3 +16,6 @@ This repo is a Telnyx take-home: a voice AI assistant backed by Telnyx Edge Comp
 - Verify by deploying and calling the live URL; KV and secrets are not emulated locally.
 - When a spec asks for findings, write what you observed (commands, status codes,
   output), and say clearly when something did not work. Do not guess.
+- Scratch files go in `runs/tmp/` inside this repo. Never use `/tmp` or any path outside the
+  repo: access is rejected and ends the session.
+- Keep any single command under 100 seconds. Do not sleep to wait for scale-to-zero.

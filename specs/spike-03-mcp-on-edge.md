@@ -15,6 +15,6 @@ Reference: `examples/ts/mcp-server` in https://github.com/team-telnyx/edge-compu
    `initialize`, `tools/list`, `tools/call` (echo). Send
    `Accept: application/json, text/event-stream`.
 
-Done when `spikes/FINDINGS.md` has a "Spike 03" section with the live URL, the three
+Done when `spikes/FINDINGS-03.md` has a "Spike 03" section with the live URL, the three
 curl commands and their real responses, response content type (JSON or SSE), latency,
 and whether two consecutive calls work without a session id.

@@ -23,5 +23,5 @@ Q2. Does a KV `env` binding work inside a `telnyx.toml` (actor) project?
    try the KV REST API (`https://api.telnyx.com/v2/storage/kvs/...`) from the function
    and record whether that works.
 
-Done when `spikes/FINDINGS.md` has a "Spike 02" section answering Q1 and Q2 with the
+Done when `spikes/FINDINGS-02.md` has a "Spike 02" section answering Q1 and Q2 with the
 commands run and their real output, plus latency of an actor call and a KV get.
