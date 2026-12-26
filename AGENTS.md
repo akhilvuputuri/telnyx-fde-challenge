@@ -11,6 +11,7 @@ This repo is a Telnyx take-home: a voice AI assistant backed by Telnyx Edge Comp
 - Edge CLI is `telnyx-edge` (v0.8.0), already authenticated. Docs: append `.md` to any
   page under https://developers.telnyx.com/docs/edge-compute/ to get plain text, or read
   https://developers.telnyx.com/public/llms/compute-full.txt
+- Specs live in `specs/`. Do only the spec you are given.
 - KV keys may only use `[a-zA-Z0-9-_/=.]` (no colons). KV has no transactions.
 - Stateful Actors need a `telnyx.toml` project (`telnyx-edge new-func --actor`), not `func.toml`.
 - Verify by deploying and calling the live URL; KV and secrets are not emulated locally.
