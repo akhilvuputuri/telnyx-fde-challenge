@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { handleMcpPost } from "../src/mcp.ts";
-import { makeFakeDeps } from "./fakes.ts";
+import { makeFakeDeps, testUuid } from "./fakes.ts";
 import { captureLogs } from "./fakes.ts";
 
 const NOW = Date.UTC(2026, 11, 26, 2, 0);
@@ -91,7 +91,7 @@ test("mcp: tools/call returns one JSON text block with a say sentence", async ()
       params: {
         name: "verify_caller",
         arguments: { tracking_number: "m p 1 0 0 1", postcode: "52 01 23" },
-        _meta: { telnyx_conversation_id: "conv-mcp" },
+        _meta: { telnyx_conversation_id: testUuid("conv-mcp") },
       },
     }),
     deps,
@@ -112,9 +112,11 @@ test("mcp: tools/call returns one JSON text block with a say sentence", async ()
   assert.equal(parsed.verified, "yes");
   assert.equal(typeof parsed.say, "string");
 
-  // The conversation id flows through to the log line's trace id.
+  // The conversation id flows through to the tool_call log line, and both
+  // identity fields are logged, null when absent.
   const line = capture.lines.find((l) => l["event"] === "tool_call");
-  assert.equal(line!["trace_id"], "conv-mcp");
+  assert.equal(line!["conversation_id"], testUuid("conv-mcp"));
+  assert.equal(line!["call_control_id"], null);
   assert.equal(line!["tool"], "verify_caller");
   assert.equal(line!["outcome"], "ok");
   capture.restore();
@@ -131,7 +133,7 @@ test("mcp: an expected failure is a normal tool result, not a protocol error", a
       params: {
         name: "get_parcel_status",
         arguments: { tracking_number: "MP1002" },
-        _meta: { telnyx_conversation_id: "conv-mcp-unverified" },
+        _meta: { telnyx_conversation_id: testUuid("conv-mcp-unverified") },
       },
     }),
     deps,

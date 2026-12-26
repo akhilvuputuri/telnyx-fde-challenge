@@ -59,17 +59,106 @@ function traceOf(ctx: ToolContext): string | null {
 
 // ---- input normalisation -------------------------------------------------
 
-// "m p 1 0 0 1" -> "MP1001"; bare digits get the MP prefix.
+// Numbers arrive in words. Digit words are matched as whole words only —
+// "o"/"oh" never match inside another word — any case, mixed with digits
+// and separators.
+const DIGIT_WORDS: Record<string, string> = {
+  zero: "0",
+  oh: "0",
+  o: "0",
+  one: "1",
+  two: "2",
+  three: "3",
+  four: "4",
+  five: "5",
+  six: "6",
+  seven: "7",
+  eight: "8",
+  nine: "9",
+};
+
+// Spoken forms of the tracking prefix: "em pee one zero zero two" -> "MP1002".
+const TRACKING_LETTER_WORDS: Record<string, string> = {
+  m: "M",
+  em: "M",
+  p: "P",
+  pee: "P",
+  mp: "MP",
+  empee: "MP",
+};
+
+type SpokenToken = { letters: string } | { digits: string };
+
+// Lowercase and split into letter-runs and digit-runs; runs keep their
+// insides ("mp1001" -> ["mp", "1001"]), separators vanish ("52 97 76" ->
+// ["52", "97", "76"]).
+function spokenTokens(input: string): SpokenToken[] {
+  const out: SpokenToken[] = [];
+  for (const m of input.toLowerCase().match(/[a-z]+|\d+/g) ?? []) {
+    out.push(/[a-z]/.test(m) ? { letters: m } : { digits: m });
+  }
+  return out;
+}
+
+// Expand spoken words into characters: digit words ("five" -> "5") and
+// "double"/"triple" before exactly one digit or digit word ("double
+// seven" -> "77", "triple 0" -> "000"). `letterWords` maps spoken letters to
+// their written form (only the tracking-prefix letters). Any word outside
+// the accepted lists makes the whole input null — never a partial number.
+function spokenChars(input: string, letterWords: Record<string, string>): string | null {
+  const tokens = spokenTokens(input);
+  let out = "";
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i]!;
+    if ("digits" in token) {
+      out += token.digits;
+      continue;
+    }
+    const word = token.letters;
+    const asDigit = DIGIT_WORDS[word];
+    if (asDigit !== undefined) {
+      out += asDigit;
+      continue;
+    }
+    if (word === "double" || word === "triple") {
+      const next = tokens[i + 1];
+      const nextDigit =
+        next === undefined
+          ? null
+          : "digits" in next
+            ? next.digits.length === 1
+              ? next.digits
+              : null
+            : (DIGIT_WORDS[next.letters] ?? null);
+      if (nextDigit === null) return null; // "double" with no single digit after it
+      out += nextDigit.repeat(word === "double" ? 2 : 3);
+      i += 1;
+      continue;
+    }
+    const asLetters = letterWords[word];
+    if (asLetters !== undefined) {
+      out += asLetters;
+      continue;
+    }
+    return null; // unknown word: never a partial number
+  }
+  return out;
+}
+
+// "m p one zero zero two" -> "MP1002"; "em pee 1 double 0 2" -> "MP1002";
+// bare digits get the MP prefix.
 export function normalizeTracking(input: string): string | null {
-  const cleaned = input.toUpperCase().replace(/[^A-Z0-9]/g, "");
-  const withPrefix = /^\d+$/.test(cleaned) ? `MP${cleaned}` : cleaned;
+  const spoken = spokenChars(input, TRACKING_LETTER_WORDS);
+  if (spoken === null) return null;
+  const withPrefix = /^\d+$/.test(spoken) ? `MP${spoken}` : spoken;
   return /^MP\d{4}$/.test(withPrefix) ? withPrefix : null;
 }
 
-// "52 01 23" -> "520123" (6-digit postcode).
+// "five two nine double seven six" -> "529776"; "52 97 76" -> "529776"
+// (6-digit postcode). Letter words that are not number words are unusable.
 export function normalizePostcode(input: string): string | null {
-  const cleaned = input.replace(/\D+/g, "");
-  return /^\d{6}$/.test(cleaned) ? cleaned : null;
+  const spoken = spokenChars(input, {});
+  return spoken !== null && /^\d{6}$/.test(spoken) ? spoken : null;
 }
 
 function argString(args: ToolArgs, key: string): string | null {

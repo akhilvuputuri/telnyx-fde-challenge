@@ -290,16 +290,24 @@ export function buildEdges(): FlowEdge[] {
     varEqEdge("e_verify_service_expr", N.verify, "verified", "yes", N.service),
     varEqEdge("e_verify_locked_expr", N.verify, "verified", "locked", N.locked),
     timeoutEdge("e_verify_escalate_timeout", N.verify, ESCALATE_AFTER_SECS, N.escalate),
+    // Chat-path LLM edges (stored variables are voice-only). Spec 14: the
+    // condition names the literal value inside the most recent verify_caller
+    // result and excludes everything else — the model once took a locked
+    // edge after a result that was not a lock.
     llmEdge(
       "e_verify_service_llm",
       N.verify,
-      "The verify_caller tool just returned verified yes for the tracking number the caller gave.",
+      "Take this transition only when the most recent verify_caller tool result contains exactly \"verified\":\"yes\" " +
+        "for the tracking number the caller gave. Never take it when that most recent result says \"verified\":\"no\" " +
+        "or \"verified\":\"locked\", reports an error, has not arrived, or says anything else.",
       N.service,
     ),
     llmEdge(
       "e_verify_locked_llm",
       N.verify,
-      "The verify_caller tool just returned verified locked.",
+      "Take this transition only when the most recent verify_caller tool result contains exactly \"verified\":\"locked\". " +
+        "Never take it when that most recent result says \"verified\":\"no\" or \"verified\":\"yes\", reports an error, " +
+        "has not arrived, or says anything else.",
       N.locked,
     ),
     llmEdge("e_verify_escalate", N.verify, isHuman, N.escalate),
@@ -311,13 +319,17 @@ export function buildEdges(): FlowEdge[] {
     llmEdge(
       "e_verify_other_service",
       N.verify_other,
-      "The verify_caller tool just returned verified yes for the new tracking number.",
+      "Take this transition only when the most recent verify_caller tool result contains exactly \"verified\":\"yes\" " +
+        "for the new tracking number. Never take it when that most recent result says \"verified\":\"no\" " +
+        "or \"verified\":\"locked\", reports an error, has not arrived, or says anything else.",
       N.service,
     ),
     llmEdge(
       "e_verify_other_locked",
       N.verify_other,
-      "The verify_caller tool just returned verified locked.",
+      "Take this transition only when the most recent verify_caller tool result contains exactly \"verified\":\"locked\". " +
+        "Never take it when that most recent result says \"verified\":\"no\" or \"verified\":\"yes\", reports an error, " +
+        "has not arrived, or says anything else.",
       N.locked,
     ),
     llmEdge("e_verify_other_escalate", N.verify_other, isHuman, N.escalate),

@@ -1,13 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { callTool } from "../src/tools.ts";
-import { makeFakeDeps, toolCtx } from "./fakes.ts";
+import { makeFakeDeps, testUuid, toolCtx } from "./fakes.ts";
 
 // Confirm is idempotent: repeating it must not take a second place, and a
 // reschedule must free the parcel's old slot.
 
 const NOW = Date.UTC(2026, 11, 26, 2, 0); // Sat 26 Dec 2026, 10:00 SGT
-const CONV = "conv-confirm";
+const CONV = testUuid("conv-confirm");
 
 interface Setup {
   deps: ReturnType<typeof makeFakeDeps>;
@@ -125,7 +125,7 @@ test("confirm without a hold is refused", async () => {
 test("confirm into an expired hold is refused with hold_expired", async () => {
   let clock = NOW;
   const deps = makeFakeDeps({ now: () => clock });
-  const ctx = toolCtx(deps, { conversationId: "conv-expired" });
+  const ctx = toolCtx(deps, { conversationId: testUuid("conv-expired") });
   await callTool(ctx, "verify_caller", {
     tracking_number: "MP1002",
     postcode: "529776",
@@ -158,7 +158,7 @@ test("rescheduling is refused when the flag is off, and so are holds", async () 
     now: () => NOW,
     flagsRead: () => JSON.stringify({ reschedule_enabled: false }),
   });
-  const ctx = toolCtx(deps, { conversationId: "conv-flag-off" });
+  const ctx = toolCtx(deps, { conversationId: testUuid("conv-flag-off") });
   await callTool(ctx, "verify_caller", {
     tracking_number: "MP1002",
     postcode: "529776",
@@ -181,7 +181,7 @@ test("rescheduling is refused when the flag is off, and so are holds", async () 
 
 test("delivered and out-for-delivery parcels cannot be rescheduled at all", async () => {
   const deps = makeFakeDeps({ now: () => NOW });
-  const ctx = toolCtx(deps, { conversationId: "conv-frozen" });
+  const ctx = toolCtx(deps, { conversationId: testUuid("conv-frozen") });
   for (const [tracking, postcode] of [
     ["MP1005", "640771"], // delivered
     ["MP1004", "350089"], // out for delivery

@@ -11,6 +11,7 @@
 
 import { verifyWebhookSignature } from "./auth.ts";
 import { digitsOnly, maskPhone, withTimeout } from "./util.ts";
+import { usableValue, usableConversationId } from "./meta.ts";
 import { logLine, errorMessage } from "./log.ts";
 import type { HotlineDeps } from "./deps.ts";
 import { DEFAULT_FLAGS } from "./flags.ts";
@@ -61,18 +62,14 @@ function extractPayload(parsed: unknown): WebhookPayload | null {
     return null;
   }
   const record = payload as Record<string, unknown>;
+  // Read through the same rules as the MCP _meta values: a non-string, an
+  // empty string or an unfilled {{placeholder}} is unusable (a placeholder
+  // caller must never reach CallerProfile). The conversation id must also be
+  // a UUID; the call control id has no UUID rule.
   const endUserTarget =
-    typeof record["telnyx_end_user_target"] === "string"
-      ? (record["telnyx_end_user_target"] as string)
-      : typeof record["from"] === "string"
-        ? (record["from"] as string)
-        : "";
-  const callControlId =
-    typeof record["call_control_id"] === "string" ? (record["call_control_id"] as string) : null;
-  const conversationId =
-    typeof record["telnyx_conversation_id"] === "string"
-      ? (record["telnyx_conversation_id"] as string)
-      : null;
+    usableValue(record["telnyx_end_user_target"]) ?? usableValue(record["from"]) ?? "";
+  const callControlId = usableValue(record["call_control_id"]);
+  const conversationId = usableConversationId(record["telnyx_conversation_id"]);
   return { endUserTarget, callControlId, conversationId };
 }
 
@@ -105,7 +102,14 @@ export async function handleVariablesWebhook(
   if (!sig.ok) {
     return finish(
       { status: sig.status, body: { error: sig.reason } },
-      { trace_id: null, outcome: "rejected", reason: sig.reason, degraded: false },
+      {
+        conversation_id: null,
+        call_control_id: null,
+        trace_id: null,
+        outcome: "rejected",
+        reason: sig.reason,
+        degraded: false,
+      },
     );
   }
 
@@ -129,8 +133,14 @@ export async function handleVariablesWebhook(
     Math.max(remaining, 1),
   );
 
+  // No usable caller (a missing or unfilled-placeholder target over chat
+  // strips to no digits) means there is no profile to read: the greeting
+  // falls back to its safe defaults.
   const profileStart = now();
-  const profilePromise = payload === null ? Promise.resolve(null) : cfg.deps.profile(digits).touch(now());
+  const profilePromise =
+    payload === null || digits === ""
+      ? Promise.resolve(null)
+      : cfg.deps.profile(digits).touch(now());
   const profileRace = withTimeout(profilePromise, Math.max(deadline - now(), 1));
 
   const [flagsOutcome, profileOutcome] = await Promise.all([
@@ -206,6 +216,8 @@ export async function handleVariablesWebhook(
   return finish(
     { status: 200, body: { dynamic_variables: variables } },
     {
+      conversation_id: payload !== null ? payload.conversationId : null,
+      call_control_id: payload !== null ? payload.callControlId : null,
       trace_id: traceId,
       outcome: degraded ? "degraded" : "ok",
       degraded,

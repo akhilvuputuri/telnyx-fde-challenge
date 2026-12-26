@@ -11,7 +11,7 @@ import { SEEDS } from "../src/seed.ts";
 import { upcomingSlots } from "../src/slots.ts";
 import { mcpToolsListCheck } from "../src/mcp.ts";
 import { handleVariablesWebhook } from "../src/webhook.ts";
-import { captureLogs, makeFakeDeps, makeTestSigner, toolCtx } from "./fakes.ts";
+import { captureLogs, makeFakeDeps, makeTestSigner, testUuid, toolCtx } from "./fakes.ts";
 
 const NOW = Date.UTC(2026, 11, 26, 2, 0); // Sat 26 Dec 2026, 10:00 SGT
 
@@ -38,8 +38,8 @@ test("1a. hold_slot waits out a slow cold KV read instead of running on defaults
     flagsRead: () => JSON.stringify({ reschedule_enabled: false }),
     backgroundFlags: false,
   });
-  const ctx = toolCtx(deps, { conversationId: "conv-1a" });
-  await verifyMP1002(deps, "conv-1a");
+  const ctx = toolCtx(deps, { conversationId: testUuid("conv-1a") });
+  await verifyMP1002(deps, testUuid("conv-1a"));
   try {
     const hold = await callTool(ctx, "hold_slot", {
       tracking_number: "MP1002",
@@ -61,8 +61,8 @@ test("1b. unreadable flags with no cached value refuse with flags_unavailable", 
     },
     backgroundFlags: false,
   });
-  const ctx = toolCtx(deps, { conversationId: "conv-1b" });
-  await verifyMP1002(deps, "conv-1b");
+  const ctx = toolCtx(deps, { conversationId: testUuid("conv-1b") });
+  await verifyMP1002(deps, testUuid("conv-1b"));
   try {
     const hold = await callTool(ctx, "hold_slot", {
       tracking_number: "MP1002",
@@ -101,8 +101,8 @@ test("1c. a stale cached flag value is served when KV cannot be read", async () 
     },
     backgroundFlags: false,
   });
-  const ctx = toolCtx(deps, { conversationId: "conv-1c" });
-  await verifyMP1002(deps, "conv-1c");
+  const ctx = toolCtx(deps, { conversationId: testUuid("conv-1c") });
+  await verifyMP1002(deps, testUuid("conv-1c"));
   try {
     const warm = await callTool(ctx, "hold_slot", {
       tracking_number: "MP1002",
@@ -129,7 +129,7 @@ test("1c. a stale cached flag value is served when KV cannot be read", async () 
 test("2. slots outside the offered windows are invalid_slot", async () => {
   const capture = captureLogs();
   const deps = makeFakeDeps({ now: () => NOW });
-  const ctx = toolCtx(deps, { conversationId: "conv-2" });
+  const ctx = toolCtx(deps, { conversationId: testUuid("conv-2") });
   const verified = await callTool(ctx, "verify_caller", {
     tracking_number: "MP1001", // east region
     postcode: "520123",
@@ -174,8 +174,8 @@ test("2. slots outside the offered windows are invalid_slot", async () => {
 test("3. holding the slot a parcel is already booked into takes no place", async () => {
   const capture = captureLogs();
   const deps = makeFakeDeps({ now: () => NOW });
-  const ctx = toolCtx(deps, { conversationId: "conv-3" });
-  await verifyMP1002(deps, "conv-3");
+  const ctx = toolCtx(deps, { conversationId: testUuid("conv-3") });
+  await verifyMP1002(deps, testUuid("conv-3"));
   try {
     const listed = await callTool(ctx, "list_delivery_slots", {
       tracking_number: "MP1002",
@@ -235,7 +235,7 @@ test("4. verify_caller refuses when it cannot record the verification", async ()
     ...realSession(conversationId),
     recordVerifiedParcel: () => Promise.reject(new Error("session down")),
   });
-  const ctx = toolCtx(deps, { conversationId: "conv-4" });
+  const ctx = toolCtx(deps, { conversationId: testUuid("conv-4") });
   const b = await callTool(ctx, "verify_caller", {
     tracking_number: "MP1001",
     postcode: "520123",
@@ -255,7 +255,7 @@ test("5. one mistake after an expired lock does not lock again", async () => {
   const capture = captureLogs();
   let clock = NOW;
   const deps = makeFakeDeps({ now: () => clock });
-  const ctx = toolCtx(deps, { conversationId: "conv-5" });
+  const ctx = toolCtx(deps, { conversationId: testUuid("conv-5") });
   const wrong = () =>
     callTool(ctx, "verify_caller", {
       tracking_number: "MP1003",
@@ -342,8 +342,8 @@ test("6. a failed release stays pending and is retried by get_parcel_status", as
   const capture = captureLogs();
   const deps = makeFakeDeps({ now: () => NOW });
   const realSlot = deps.slot;
-  const ctx = toolCtx(deps, { conversationId: "conv-6" });
-  await verifyMP1002(deps, "conv-6");
+  const ctx = toolCtx(deps, { conversationId: testUuid("conv-6") });
+  await verifyMP1002(deps, testUuid("conv-6"));
   try {
     const { slotA, slotB } = await setupBookedAndMoved(deps, ctx);
     breakReleaseFor(deps, slotA);
@@ -376,8 +376,8 @@ test("6b. a pending release is retried by confirm_reschedule, even on the idempo
   const capture = captureLogs();
   const deps = makeFakeDeps({ now: () => NOW });
   const realSlot = deps.slot;
-  const ctx = toolCtx(deps, { conversationId: "conv-6b" });
-  await verifyMP1002(deps, "conv-6b");
+  const ctx = toolCtx(deps, { conversationId: testUuid("conv-6b") });
+  await verifyMP1002(deps, testUuid("conv-6b"));
   try {
     const { slotA, slotB } = await setupBookedAndMoved(deps, ctx);
     breakReleaseFor(deps, slotA);
@@ -416,8 +416,8 @@ test("7. seeds carry no slot booking and status says 'not scheduled yet'", async
     assert.equal(view.slot_id, null, seed.tracking_number);
     assert.deepEqual(view.pending_release_slot_ids, [], seed.tracking_number);
   }
-  const ctx = toolCtx(deps, { conversationId: "conv-7" });
-  await verifyMP1002(deps, "conv-7");
+  const ctx = toolCtx(deps, { conversationId: testUuid("conv-7") });
+  await verifyMP1002(deps, testUuid("conv-7"));
   try {
     const status = await callTool(ctx, "get_parcel_status", {
       tracking_number: "MP1002",
@@ -436,8 +436,8 @@ test("7. seeds carry no slot booking and status says 'not scheduled yet'", async
 test("8. list_delivery_slots queries slot actors concurrently", async () => {
   const capture = captureLogs();
   const deps = makeFakeDeps({ now: () => NOW });
-  const ctx = toolCtx(deps, { conversationId: "conv-8" });
-  await verifyMP1002(deps, "conv-8");
+  const ctx = toolCtx(deps, { conversationId: testUuid("conv-8") });
+  await verifyMP1002(deps, testUuid("conv-8"));
 
   let inFlight = 0;
   let maxInFlight = 0;
@@ -531,7 +531,7 @@ test("10. verify_caller links the parcel to the calling phone, and the webhook g
   const capture = captureLogs();
   const deps = makeFakeDeps(); // real clock: the signature timestamp must line up
   const ctx = toolCtx(deps, {
-    conversationId: "conv-10",
+    conversationId: testUuid("conv-10"),
     endUserTarget: "+65 8123 4599",
   });
   try {
@@ -560,7 +560,7 @@ test("10. verify_caller links the parcel to the calling phone, and the webhook g
 test("10b. no end_user_target means the link is silently skipped; no phones remain in the seeds", async () => {
   const capture = captureLogs();
   const deps = makeFakeDeps({ now: () => NOW });
-  const ctx = toolCtx(deps, { conversationId: "conv-10b" });
+  const ctx = toolCtx(deps, { conversationId: testUuid("conv-10b") });
   try {
     const verified = await callTool(ctx, "verify_caller", {
       tracking_number: "MP1001",

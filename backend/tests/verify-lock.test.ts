@@ -1,14 +1,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { callTool } from "../src/tools.ts";
-import { makeFakeDeps, toolCtx } from "./fakes.ts";
+import { makeFakeDeps, testUuid, toolCtx } from "./fakes.ts";
 
 // Verify-and-lock behaviour, driven through the real tool logic over the
 // in-memory Parcel fake (which runs the actor's pure logic).
 
 test("verify_caller: correct tracking number and postcode verify", async () => {
   const deps = makeFakeDeps();
-  const ctx = toolCtx(deps, { conversationId: "conv-verify" });
+  const ctx = toolCtx(deps, { conversationId: testUuid("conv-verify") });
   const result = await callTool(ctx, "verify_caller", {
     tracking_number: "m p 1 0 0 1",
     postcode: "52 01 23",
@@ -44,7 +44,7 @@ test("verify_caller: unknown parcel and wrong postcode give the same reply", asy
 test("verify_caller: five failures lock the parcel for 15 minutes", async () => {
   let nowMs = Date.UTC(2026, 11, 26, 2, 0); // Sat 26 Dec 2026, 10:00 SGT
   const deps = makeFakeDeps({ now: () => nowMs });
-  const ctx = toolCtx(deps, { conversationId: "conv-lock" });
+  const ctx = toolCtx(deps, { conversationId: testUuid("conv-lock") });
 
   for (let i = 1; i <= 4; i++) {
     const result = await callTool(ctx, "verify_caller", {
@@ -90,7 +90,7 @@ test("verify_caller: five failures lock the parcel for 15 minutes", async () => 
 test("verify_caller: a successful verify resets the failure count", async () => {
   let nowMs = Date.UTC(2026, 11, 26, 2, 0);
   const deps = makeFakeDeps({ now: () => nowMs });
-  const ctx = toolCtx(deps, { conversationId: "conv-reset" });
+  const ctx = toolCtx(deps, { conversationId: testUuid("conv-reset") });
 
   for (let i = 0; i < 4; i++) {
     await callTool(ctx, "verify_caller", {

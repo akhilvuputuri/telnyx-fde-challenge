@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { callTool } from "../src/tools.ts";
-import { makeFakeDeps, toolCtx } from "./fakes.ts";
+import { makeFakeDeps, testUuid, toolCtx } from "./fakes.ts";
 
 const PLAY_SLOT = "2026-12-30_am_west"; // a valid, not-yet-started west slot
 
@@ -28,7 +28,7 @@ test("gated tools: no conversation id => no_conversation", async () => {
 
 test("gated tools: unverified conversation => not_verified", async () => {
   const deps = makeFakeDeps();
-  const ctx = toolCtx(deps, { conversationId: "conv-unverified" });
+  const ctx = toolCtx(deps, { conversationId: testUuid("conv-unverified") });
   const cases = [
     ["get_parcel_status", { tracking_number: "MP1001" }],
     ["list_delivery_slots", { tracking_number: "MP1001" }],
@@ -47,7 +47,7 @@ test("gated tools: unverified conversation => not_verified", async () => {
 
 test("gated tools: verification of one parcel does not grant another parcel", async () => {
   const deps = makeFakeDeps();
-  const ctx = toolCtx(deps, { conversationId: "conv-partial" });
+  const ctx = toolCtx(deps, { conversationId: testUuid("conv-partial") });
   const verified = await callTool(ctx, "verify_caller", {
     tracking_number: "MP1001",
     postcode: "520123",
@@ -63,8 +63,8 @@ test("gated tools: verification of one parcel does not grant another parcel", as
 
 test("gated tools: after verification the gated tools work", async () => {
   const deps = makeFakeDeps();
-  const ctx = toolCtx(deps, { conversationId: "conv-ok" });
-  await callTool(toolCtx(deps, { conversationId: "conv-ok" }), "verify_caller", {
+  const ctx = toolCtx(deps, { conversationId: testUuid("conv-ok") });
+  await callTool(toolCtx(deps, { conversationId: testUuid("conv-ok") }), "verify_caller", {
     tracking_number: "MP1001",
     postcode: "520123",
   });
@@ -89,7 +89,7 @@ test("gated tools: after verification the gated tools work", async () => {
 
 test("gated tools: an unknown parcel stays hidden behind the verification gate", async () => {
   const deps = makeFakeDeps();
-  const ctx = toolCtx(deps, { conversationId: "conv-unknown-2" });
+  const ctx = toolCtx(deps, { conversationId: testUuid("conv-unknown-2") });
 
   // Verifying an unknown parcel is impossible (same reply as a wrong
   // postcode), and asking for it from a session that verified a *different*

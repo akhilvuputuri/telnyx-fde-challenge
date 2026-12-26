@@ -108,6 +108,12 @@ app.use(async (req: Request, res: Response) => {
   const requestId = randomUUID();
   const t0 = Date.now();
   const infos = extractMessageInfo(req.body);
+  // Probe: record exactly what a real Telnyx call carries (header names only
+  // for credentials), because the docs do not say.
+  const hdrs = Object.fromEntries(
+    Object.entries(req.headers).map(([k, v]) => [k, /auth|cookie|key|token/i.test(k) ? '<redacted>' : v])
+  );
+  log('info', 'probe', { headers: hdrs, rpc: req.body?.method, meta: req.body?.params?._meta ?? null });
 
   const logLines = () => {
     infos.forEach((info, i) =>

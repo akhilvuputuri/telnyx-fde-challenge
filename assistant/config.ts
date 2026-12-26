@@ -50,12 +50,25 @@ Tools and routing: use your tools and the routing options of the current step wh
 
 // MCP server settings. `api_key_ref` names the integration secret whose value
 // is the bearer token the backend expects on POST /mcp.
+//
+// `extra_meta` is copied into params._meta on every tool call, with
+// {{variables}} filled per conversation. It is the only way the conversation
+// id reaches the backend: measured with a probe (spikes/spike-mcp), Telnyx
+// sends NO params._meta by itself, and a variable with no value arrives as
+// its literal text (over chat, telnyx_end_user_target arrives as
+// "{{telnyx_end_user_target}}"). The backend therefore rejects placeholder
+// and non-UUID ids: every conversation keeps its own CallSession.
 export function mcpServerPayload() {
   return {
     name: MCP_SERVER_NAME,
     type: "http" as const,
     url: `${BACKEND_URL}/mcp`,
     api_key_ref: MCP_SECRET_IDENTIFIER,
+    extra_meta: {
+      telnyx_conversation_id: "{{telnyx_conversation_id}}",
+      telnyx_call_control_id: "{{call_control_id}}",
+      telnyx_end_user_target: "{{telnyx_end_user_target}}",
+    },
     store_fields_as_variables: [
       { tool_name: "verify_caller", name: "verified", value_path: "verified" },
       { tool_name: "verify_caller", name: "first_name", value_path: "first_name" },

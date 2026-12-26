@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { callTool } from "../src/tools.ts";
-import { makeFakeDeps, toolCtx } from "./fakes.ts";
+import { makeFakeDeps, testUuid, toolCtx } from "./fakes.ts";
 
 // One ticket per conversation: repeating returns the same id.
 
@@ -9,7 +9,7 @@ const NOW = Date.UTC(2026, 11, 26, 2, 0);
 
 test("create_escalation_ticket returns the same id when repeated", async () => {
   const deps = makeFakeDeps({ now: () => NOW });
-  const ctx = toolCtx(deps, { conversationId: "conv-ticket" });
+  const ctx = toolCtx(deps, { conversationId: testUuid("conv-ticket") });
 
   const first = await callTool(ctx, "create_escalation_ticket", {
     reason: "parcel delayed",
@@ -30,11 +30,11 @@ test("create_escalation_ticket returns the same id when repeated", async () => {
 
 test("different conversations get different tickets", async () => {
   const deps = makeFakeDeps({ now: () => NOW });
-  const a = await callTool(toolCtx(deps, { conversationId: "conv-a" }), "create_escalation_ticket", {
+  const a = await callTool(toolCtx(deps, { conversationId: testUuid("conv-a") }), "create_escalation_ticket", {
     reason: "r",
     summary: "s",
   });
-  const b = await callTool(toolCtx(deps, { conversationId: "conv-b" }), "create_escalation_ticket", {
+  const b = await callTool(toolCtx(deps, { conversationId: testUuid("conv-b") }), "create_escalation_ticket", {
     reason: "r",
     summary: "s",
   });
@@ -47,7 +47,7 @@ test("escalation disabled by the flag is refused", async () => {
     flagsRead: () => JSON.stringify({ escalation_enabled: false }),
   });
   const result = await callTool(
-    toolCtx(deps, { conversationId: "conv-no-esc" }),
+    toolCtx(deps, { conversationId: testUuid("conv-no-esc") }),
     "create_escalation_ticket",
     { reason: "r", summary: "s" },
   );
@@ -58,7 +58,7 @@ test("escalation disabled by the flag is refused", async () => {
 test("tickets work without prior verification (frustrated callers)", async () => {
   const deps = makeFakeDeps({ now: () => NOW });
   const result = await callTool(
-    toolCtx(deps, { conversationId: "conv-unverified-but-angry" }),
+    toolCtx(deps, { conversationId: testUuid("conv-unverified-but-angry") }),
     "create_escalation_ticket",
     { reason: "cannot verify", summary: "postcode never accepted" },
   );

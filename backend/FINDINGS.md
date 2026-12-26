@@ -23,7 +23,10 @@ State placement follows the spec table: parcel (status/slot/failure
 count/lock) in `Parcel` (one actor per tracking number, serialised
 read-modify-write), capacity + 3-minute holds (+ alarm) in `DeliverySlot`,
 call counter in `CallerProfile`, verified-parcel + ticket in `CallSession`
-(keyed by `params._meta.telnyx_conversation_id`), flags in KV `flags/v1`
+(keyed by the conversation id in `params._meta.telnyx_conversation_id` —
+which, per the "Conversation id" section below, arrives only because the
+assistant's MCP-server `extra_meta` setting puts it there; spec 10 wrongly
+assumed Telnyx sends `_meta` by default), flags in KV `flags/v1`
 cached 60 s in memory (700 ms budget on the webhook path, defaults
 `{"reschedule_enabled":true,"escalation_enabled":true}`, background refresh).
 
@@ -182,6 +185,61 @@ live curls:
 After setting both secrets, re-ship (`telnyx-edge ship`), then:
 `curl -sS -X POST $B/mcp -H "Authorization: Bearer $MCP_TOKEN" …` and a
 signed webhook should be retried to confirm 200s end-to-end.
+
+## Conversation id
+
+**What was assumed (wrongly).** Specs 03 and 10 said Telnyx sends
+`params._meta.telnyx_conversation_id` with every tools/call, so the backend
+could key its `CallSession` actor straight on it; the first live chat
+traffic against the deployed backend refused every tool with
+`no_conversation`.
+
+**What was measured** (probe on a real Telnyx tool call, `spikes/spike-mcp`;
+the spike's MCP server got an extra probe log line and a temporary test
+`extra_meta`):
+
+- Telnyx sends **no** `params._meta` at all by default — the requests from
+  real assistant conversations arrived with no `_meta`.
+- The MCP server setting `extra_meta` (an object; absent from the docs) is
+  copied into `params._meta` on every tool call, with `{{variables}}` filled
+  per conversation. Configured
+  `{"conv":"{{telnyx_conversation_id}}","unset":"{{no_such_variable}}","caller":"{{telnyx_end_user_target}}"}`,
+  the tools/call arrived with
+  `"conv":"cfc5aeac-1f7a-4ab9-82f3-58557c882cd6"` — the exact conversation
+  id, a UUID.
+- A variable with no value arrives as its **literal text**: over chat the
+  test line shows `"caller":"{{telnyx_end_user_target}}"` and
+  `"unset":"{{no_such_variable}}"` verbatim. Without a guard, every chat
+  caller would share one session named `{{telnyx_conversation_id}}` and one
+  verification would unlock parcels for everyone.
+
+Probe line (from `telnyx-edge logs` on the spike, trimmed):
+
+```
+{"event":"probe","rpc":"tools/call","meta":{"conv":"cfc5aeac-1f7a-4ab9-82f3-58557c882cd6","unset":"{{no_such_variable}}","caller":"{{telnyx_end_user_target}}","literal":"x"}}
+```
+
+**The fix (spec 14).**
+
+- Assistant: `mcpServerPayload()` sets `extra_meta` with
+  `telnyx_conversation_id: "{{telnyx_conversation_id}}"`,
+  `telnyx_call_control_id: "{{call_control_id}}"` and
+  `telnyx_end_user_target: "{{telnyx_end_user_target}}"`.
+- Backend: one helper (`src/meta.ts` `usableValue`) reads each `_meta` value
+  and each webhook payload field — null for a non-string, an empty string or
+  anything containing `{{`/`}}` — and `usableConversationId` additionally
+  requires a UUID. Unusable ids answer `reason:"no_conversation"` and never
+  touch a `CallSession`; a placeholder caller never reaches `CallerProfile`
+  (`tests/conversation-id.test.ts`). The webhook applies the same rules
+  (minus the UUID rule for `call_control_id`).
+- Logging: `conversation_id` and `call_control_id` (null when absent) on
+  every `mcp_request` and `tool_call` line, which joins the logs of one call
+  with the webhook (it only knows `call_control_id` on a phone call), and an
+  error-level `conversation_id_missing` when an authenticated `tools/call`
+  lacks a usable id.
+- Spoken numbers are parsed as words ("em pee 1 double 0 2" → `MP1002`,
+  "five two nine double seven six" → `529776`), strictly: an unknown word
+  gives null, never a partial number.
 
 ## Other observations / caveats
 

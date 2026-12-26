@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { handleVariablesWebhook } from "../src/webhook.ts";
 import type { WebhookCallbackConfig } from "../src/webhook.ts";
 import { callTool } from "../src/tools.ts";
-import { captureLogs, makeFakeDeps, makeTestSigner, toolCtx } from "./fakes.ts";;
+import { captureLogs, makeFakeDeps, makeTestSigner, testUuid, toolCtx } from "./fakes.ts";
 
 const signer = makeTestSigner();
 
@@ -90,7 +90,7 @@ test("webhook: a caller who verified a parcel on a previous call is greeted by n
     const verified = await callTool(
       toolCtx(deps, {
         requestId: "req-verify",
-        conversationId: "conv-webhook-link",
+        conversationId: testUuid("conv-webhook-link"),
         endUserTarget: "+65 8123 4567",
       }),
       "verify_caller",
@@ -171,7 +171,7 @@ test("webhook: a caller who verified even a delivered parcel is known", async ()
   const verified = await callTool(
     toolCtx(deps, {
       requestId: "req-verify",
-      conversationId: "conv-delivered-link",
+      conversationId: testUuid("conv-delivered-link"),
       endUserTarget: "+65 8555 0105",
     }),
     "verify_caller",

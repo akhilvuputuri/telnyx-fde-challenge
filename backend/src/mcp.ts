@@ -13,6 +13,7 @@ import type { ListToolsResult } from "@modelcontextprotocol/sdk/types.js";
 import { callTool, listTools, TOOL_COUNT } from "./tools.ts";
 import type { ToolArgs, ToolContext } from "./tools.ts";
 import type { HotlineDeps } from "./deps.ts";
+import { usableValue, usableConversationId } from "./meta.ts";
 import { logLine, errorMessage } from "./log.ts";
 
 const GENERIC_FAILURE_SAY =
@@ -58,7 +59,8 @@ export function makeMcpServer(ctx: ToolContext): Server {
       } catch (err) {
         logLine("error", "tool_call", {
           request_id: ctx.requestId,
-          trace_id: ctx.conversationId ?? ctx.callControlId,
+          conversation_id: ctx.conversationId,
+          call_control_id: ctx.callControlId,
           tool: name,
           outcome: "exception",
           duration_ms: ctx.deps.now() - start,
@@ -70,7 +72,8 @@ export function makeMcpServer(ctx: ToolContext): Server {
       }
       logLine("info", "tool_call", {
         request_id: ctx.requestId,
-        trace_id: ctx.conversationId ?? ctx.callControlId,
+        conversation_id: ctx.conversationId,
+        call_control_id: ctx.callControlId,
         tool: name,
         outcome: result.ok ? "ok" : (result.reason ?? "refused"),
         duration_ms: ctx.deps.now() - start,
@@ -128,42 +131,42 @@ export async function mcpToolsListCheck(
 }
 
 interface RpcInfo {
-  method?: string;
-  tool?: string;
-  conversationId?: string;
-  callControlId?: string;
-  endUserTarget?: string;
+  method: string | null;
+  tool: string | null;
+  conversationId: string | null;
+  callControlId: string | null;
+  endUserTarget: string | null;
 }
 
+// Every _meta value goes through the one helper in meta.ts (usableValue for
+// caller and call ids, usableConversationId — UUID check included — for the
+// conversation id), so an unfilled {{placeholder}} or a non-UUID id reads as
+// absent instead of naming an actor.
 function extractRpcInfo(body: unknown): RpcInfo[] {
   const messages: unknown[] = Array.isArray(body) ? body : [body];
   return messages
     .filter((m): m is Record<string, unknown> => !!m && typeof m === "object")
     .map((m) => {
-      const params = (m["params"] ?? {}) as Record<string, unknown>;
+      const rawParams = m["params"];
+      const params =
+        rawParams !== null && typeof rawParams === "object" && !Array.isArray(rawParams)
+          ? (rawParams as Record<string, unknown>)
+          : {};
       const tool =
         m["method"] === "tools/call" && typeof params["name"] === "string"
           ? (params["name"] as string)
-          : undefined;
-      const meta = params["_meta"] as Record<string, unknown> | undefined;
-      const conversationId =
-        meta && typeof meta["telnyx_conversation_id"] === "string"
-          ? (meta["telnyx_conversation_id"] as string)
-          : undefined;
-      const callControlId =
-        meta && typeof meta["telnyx_call_control_id"] === "string"
-          ? (meta["telnyx_call_control_id"] as string)
-          : undefined;
-      const endUserTarget =
-        meta && typeof meta["telnyx_end_user_target"] === "string"
-          ? (meta["telnyx_end_user_target"] as string)
-          : undefined;
+          : null;
+      const rawMeta = params["_meta"];
+      const meta =
+        rawMeta !== null && typeof rawMeta === "object" && !Array.isArray(rawMeta)
+          ? (rawMeta as Record<string, unknown>)
+          : {};
       return {
-        method: typeof m["method"] === "string" ? (m["method"] as string) : undefined,
+        method: typeof m["method"] === "string" ? (m["method"] as string) : null,
         tool,
-        conversationId,
-        callControlId,
-        endUserTarget,
+        conversationId: usableConversationId(meta["telnyx_conversation_id"]),
+        callControlId: usableValue(meta["telnyx_call_control_id"]),
+        endUserTarget: usableValue(meta["telnyx_end_user_target"]),
       };
     });
 }
@@ -178,7 +181,8 @@ export async function handleMcpPost(
   if (!auth.ok) {
     logLine("info", "mcp_request", {
       request_id: requestId,
-      trace_id: null,
+      conversation_id: null,
+      call_control_id: null,
       outcome: "rejected",
       reason: auth.reason,
       duration_ms: 0,
@@ -194,7 +198,8 @@ export async function handleMcpPost(
   } catch {
     logLine("error", "mcp_request", {
       request_id: requestId,
-      trace_id: null,
+      conversation_id: null,
+      call_control_id: null,
       outcome: "bad_json",
       duration_ms: deps.now() - start,
     });
@@ -202,11 +207,25 @@ export async function handleMcpPost(
   }
 
   const infos = extractRpcInfo(parsed);
-  const first = infos[0] ?? {};
-  const conversationId = first.conversationId ?? null;
-  const callControlId = first.callControlId ?? null;
-  const endUserTarget = first.endUserTarget ?? null;
+  const first = infos[0] ?? null;
+  const conversationId = first !== null ? first.conversationId : null;
+  const callControlId = first !== null ? first.callControlId : null;
+  const endUserTarget = first !== null ? first.endUserTarget : null;
   const ctx = newToolContext(deps, requestId, conversationId, callControlId, endUserTarget);
+
+  // An authenticated tools/call without a usable conversation id would be
+  // refused by every gated tool; say so once at error level.
+  for (const info of infos) {
+    if (info.method === "tools/call" && info.conversationId === null) {
+      logLine("error", "conversation_id_missing", {
+        request_id: requestId,
+        rpc_method: info.method,
+        tool: info.tool,
+        conversation_id: null,
+        call_control_id: info.callControlId,
+      });
+    }
+  }
 
   const server = makeMcpServer(ctx);
   const transport = new WebStandardStreamableHTTPServerTransport({
@@ -221,7 +240,8 @@ export async function handleMcpPost(
   } catch (err) {
     logLine("error", "mcp_request", {
       request_id: requestId,
-      trace_id: conversationId ?? callControlId,
+      conversation_id: conversationId,
+      call_control_id: callControlId,
       outcome: "error",
       duration_ms: deps.now() - start,
       error: errorMessage(err),
@@ -242,9 +262,10 @@ export async function handleMcpPost(
   for (const info of infos) {
     logLine("info", "mcp_request", {
       request_id: requestId,
-      trace_id: info.conversationId ?? info.callControlId ?? null,
       rpc_method: info.method,
       tool: info.tool,
+      conversation_id: info.conversationId,
+      call_control_id: info.callControlId,
       status: response.status,
       outcome: response.ok ? "ok" : `http_${response.status}`,
       duration_ms: deps.now() - start,

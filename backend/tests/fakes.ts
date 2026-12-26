@@ -28,7 +28,15 @@ import type {
 import { FlagsService } from "../src/flags.ts";
 import type { ToolContext } from "../src/tools.ts";
 import { setLogSink } from "../src/log.ts";
-import { generateKeyPairSync, sign as edSign } from "node:crypto";
+import { createHash, generateKeyPairSync, sign as edSign } from "node:crypto";
+
+// Deterministic, distinct UUIDs for test fixtures: conversation ids must
+// look like the real ones the platform sends (fixed now that the backend
+// rejects non-UUID ids), so every fixture goes through this.
+export function testUuid(seed: string): string {
+  const h = createHash("sha256").update(seed).digest("hex");
+  return [h.slice(0, 8), h.slice(8, 12), h.slice(12, 16), h.slice(16, 20), h.slice(20, 32)].join("-");
+}
 
 export class Mutex {
   private tail: Promise<unknown> = Promise.resolve();
