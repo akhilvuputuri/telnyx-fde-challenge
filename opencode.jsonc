@@ -3,9 +3,15 @@
 {
   "$schema": "https://opencode.ai/config.json",
   "plugin": ["@telnyx/opencode"],
-  // Default: fast and cheap. Use telnyx/zai-org/GLM-5.2 for multi-step, tool-heavy tasks.
-  "model": "telnyx/zai-org/GLM-5.3-Flash",
+  // Requests for GLM-5.2 are answered by GLM-5.3 (see the response's "model" field), so name it directly.
+  "model": "telnyx/zai-org/GLM-5.3",
   "autoupdate": false,
+  // Telnyx caps GLM-5.3 replies at 8192 tokens (reasoning included) when max_tokens is omitted, and
+  // the plugin's chat.params hook always clears it. Agent options are not cleared, so set it here.
+  "agent": {
+    "build": { "options": { "max_tokens": 32000 } },
+    "general": { "options": { "max_tokens": 32000 } }
+  },
   "permission": {
     "edit": "allow",
     "bash": {

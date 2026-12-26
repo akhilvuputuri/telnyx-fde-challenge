@@ -19,3 +19,5 @@ This repo is a Telnyx take-home: a voice AI assistant backed by Telnyx Edge Comp
 - Scratch files go in `runs/tmp/` inside this repo. Never use `/tmp` or any path outside the
   repo: access is rejected and ends the session.
 - Keep any single command under 100 seconds. Do not sleep to wait for scale-to-zero.
+- In every tool call, pass file paths relative to the repo root (`spikes/spike-mcp/index.ts`), never
+  absolute. The absolute path is long and one mistyped character sends the call outside the repo.

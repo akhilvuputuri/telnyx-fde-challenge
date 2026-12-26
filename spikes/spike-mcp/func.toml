@@ -1,0 +1,7 @@
+[edge_compute]
+func_id = "70803a32-335e-408c-bdb6-11dd4cd1bf93"
+func_name = "spike-mcp"
+
+# For environment variables and secrets:
+# Use telnyx-edge secrets add <name> <value>
+# Secrets are injected as environment variables into all your functions

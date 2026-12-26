@@ -1,0 +1,14 @@
+name = "spike-actor"
+main = "src/index.ts"
+compatibility_date = "2026-05-01"
+
+[[actors]]
+binding = "COUNTER"
+type = "Counter"
+
+[storage.kv.CACHE]
+id = "878f13da-37cb-4142-9167-671a7abd8034"
+
+[edge_compute]
+func_id = "5c882461-f855-4f15-b35c-4d448098fdb8"
+func_name = "spike-actor"
