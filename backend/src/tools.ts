@@ -1,0 +1,769 @@
+// The hotline's six MCP tools. Every tool result is data for one JSON text
+// block: a short voice-friendly `say` sentence plus fields. Expected
+// failures return ok:false with a `reason` code and a `say`, never a
+// protocol error.
+//
+// Tools 2-5 independently check on the server that the CALL_SESSION actor
+// for this conversation is verified for that parcel; the model's word is
+// never trusted.
+
+import type { HotlineDeps } from "./deps.ts";
+import type { ParcelClient, SessionClient, SlotClient } from "./deps.ts";
+import type { ParcelView } from "./actors/parcel.ts";
+import type { SlotInfo } from "./slots.ts";
+import { parseSlotId, upcomingSlots } from "./slots.ts";
+import { reschedulableStatus, statusPhrase } from "./seed.ts";
+import type { ParcelStatus } from "./seed.ts";
+import { logLine, errorMessage } from "./log.ts";
+import { FLAGS_BUDGET_MS } from "./flags.ts";
+
+export const TOOL_COUNT = 6;
+
+export interface ToolArgs {
+  [key: string]: unknown;
+}
+
+export interface ToolResult {
+  ok: boolean;
+  say: string;
+  reason?: string;
+  [key: string]: unknown;
+}
+
+export interface ToolDefinition {
+  name: string;
+  description: string;
+  inputSchema: {
+    type: "object";
+    properties: Record<string, unknown>;
+    required?: string[];
+  };
+}
+
+// Per-request context threaded through every tool call.
+export interface ToolContext {
+  requestId: string;
+  conversationId: string | null; // params._meta.telnyx_conversation_id
+  callControlId: string | null;
+  deps: HotlineDeps;
+  // Timings accumulated for the summary tool_call log line.
+  actorMs: number;
+  kvMs: number;
+}
+
+function traceOf(ctx: ToolContext): string | null {
+  return ctx.conversationId ?? ctx.callControlId;
+}
+
+// ---- input normalisation -------------------------------------------------
+
+// "m p 1 0 0 1" -> "MP1001"; bare digits get the MP prefix.
+export function normalizeTracking(input: string): string | null {
+  const cleaned = input.toUpperCase().replace(/[^A-Z0-9]/g, "");
+  const withPrefix = /^\d+$/.test(cleaned) ? `MP${cleaned}` : cleaned;
+  return /^MP\d{4}$/.test(withPrefix) ? withPrefix : null;
+}
+
+// "52 01 23" -> "520123" (6-digit postcode).
+export function normalizePostcode(input: string): string | null {
+  const cleaned = input.replace(/\D+/g, "");
+  return /^\d{6}$/.test(cleaned) ? cleaned : null;
+}
+
+function argString(args: ToolArgs, key: string): string | null {
+  const value = args[key];
+  return typeof value === "string" && value.trim() !== "" ? value : null;
+}
+
+// ---- dependency-call logging ----------------------------------------------
+
+async function timedActor<T>(
+  ctx: ToolContext,
+  dep: string,
+  call: () => Promise<T>,
+): Promise<T | null> {
+  const start = ctx.deps.now();
+  try {
+    const value = await call();
+    const ms = ctx.deps.now() - start;
+    ctx.actorMs += ms;
+    logLine("info", "dependency", {
+      request_id: ctx.requestId,
+      trace_id: traceOf(ctx),
+      dep,
+      outcome: "ok",
+      duration_ms: ms,
+      actor_ms: ms,
+    });
+    return value;
+  } catch (err) {
+    const ms = ctx.deps.now() - start;
+    ctx.actorMs += ms;
+    logLine("error", "dependency", {
+      request_id: ctx.requestId,
+      trace_id: traceOf(ctx),
+      dep,
+      outcome: "error",
+      duration_ms: ms,
+      actor_ms: ms,
+      error: errorMessage(err),
+    });
+    return null;
+  }
+}
+
+interface FlagsRef {
+  reschedule_enabled: boolean;
+  escalation_enabled: boolean;
+}
+
+async function flagsFor(ctx: ToolContext): Promise<FlagsRef | null> {
+  const start = ctx.deps.now();
+  try {
+    const result = await ctx.deps.flags.get(FLAGS_BUDGET_MS);
+    const ms = ctx.deps.now() - start;
+    ctx.kvMs += ms;
+    logLine("info", "dependency", {
+      request_id: ctx.requestId,
+      trace_id: traceOf(ctx),
+      dep: "kv.flags",
+      outcome: "ok",
+      duration_ms: ms,
+      kv_ms: ms,
+    });
+    return result.flags;
+  } catch (err) {
+    const ms = ctx.deps.now() - start;
+    ctx.kvMs += ms;
+    logLine("error", "dependency", {
+      request_id: ctx.requestId,
+      trace_id: traceOf(ctx),
+      dep: "kv.flags",
+      outcome: "error",
+      duration_ms: ms,
+      kv_ms: ms,
+      error: errorMessage(err),
+    });
+    return null;
+  }
+}
+
+// ---- shared flow guards ----------------------------------------------------
+
+const GENERIC_FAILURE_SAY =
+  "I'm sorry, I'm having a little trouble right now. Please try again in a moment.";
+
+const NO_CONVERSATION_SAY = "I'm sorry, I can't do that on this line.";
+
+const NEED_TRACKING_SAY = "I need a tracking number for that.";
+
+const NOT_VERIFIED_SAY =
+  "For your security, please verify with the tracking number and postcode first.";
+
+const UNKNOWN_PARCEL_SAY =
+  "I'm sorry, we have no parcel with that tracking number.";
+
+const INVALID_TRACKING_SAY =
+  "Sorry, that doesn't look like a Merlion Parcel tracking number. It starts with M P, then four digits.";
+
+const NOT_RESCHEDULABLE_SAY: Record<string, string> = {
+  delivered: "This parcel has already been delivered, so it can't be rescheduled.",
+  out_for_delivery: "This parcel is already out for delivery, so it can't be rescheduled.",
+};
+
+// Discriminated outcome of the common gate pipeline (session, optional
+// flags, parcel lookup) shared by tools 2-5.
+type ViewOutcome =
+  | { failed: ToolResult }
+  | {
+      view: ParcelView;
+      tracking: string;
+      parcel: ParcelClient;
+    };
+
+async function verifiedParcel(
+  ctx: ToolContext,
+  trackingInput: string | null,
+  opts: { flags: "reschedule" | "none" },
+): Promise<ViewOutcome> {
+  if (trackingInput === null) {
+    return {
+      failed: { ok: false, reason: "invalid_input", say: NEED_TRACKING_SAY },
+    };
+  }
+  const tracking = normalizeTracking(trackingInput);
+  if (tracking === null) {
+    return {
+      failed: { ok: false, reason: "invalid_input", say: INVALID_TRACKING_SAY },
+    };
+  }
+  const parcel = ctx.deps.parcel(tracking);
+
+  if (ctx.conversationId === null) {
+    return {
+      failed: { ok: false, reason: "no_conversation", say: NO_CONVERSATION_SAY },
+    };
+  }
+  const session: SessionClient = ctx.deps.session(ctx.conversationId);
+  const verified = await timedActor(ctx, "CallSession.isVerifiedForParcel", () =>
+    session.isVerifiedForParcel(tracking),
+  );
+  if (verified === null) {
+    return { failed: { ok: false, reason: "internal_error", say: GENERIC_FAILURE_SAY } };
+  }
+  if (!verified) {
+    return {
+      failed: { ok: false, reason: "not_verified", say: NOT_VERIFIED_SAY },
+    };
+  }
+
+  if (opts.flags === "reschedule") {
+    const flags = await flagsFor(ctx);
+    if (flags === null) {
+      return { failed: { ok: false, reason: "kv_unavailable", say: GENERIC_FAILURE_SAY } };
+    }
+    if (!flags.reschedule_enabled) {
+      return {
+        failed: {
+          ok: false,
+          reason: "reschedule_disabled",
+          tracking_number: tracking,
+          say: "I'm sorry, rescheduling is temporarily unavailable.",
+        },
+      };
+    }
+  }
+
+  const view = await timedActor(ctx, "Parcel.getView", () => parcel.getView());
+  if (view === null) {
+    return { failed: { ok: false, reason: "internal_error", say: GENERIC_FAILURE_SAY } };
+  }
+  if (!view.known) {
+    return {
+      failed: {
+        ok: false,
+        reason: "unknown_parcel",
+        tracking_number: tracking,
+        say: UNKNOWN_PARCEL_SAY,
+      },
+    };
+  }
+  return { view, tracking, parcel };
+}
+
+// The not_reschedulable gate shared by tools 3-5 (after verifiedParcel).
+async function reschedulableParcel(
+  ctx: ToolContext,
+  trackingInput: string | null,
+): Promise<ViewOutcome> {
+  const outcome = await verifiedParcel(ctx, trackingInput, { flags: "none" });
+  if ("failed" in outcome) return outcome;
+  const status = outcome.view.status as ParcelStatus;
+  if (!reschedulableStatus(status)) {
+    return {
+      failed: {
+        ok: false,
+        reason: "not_reschedulable",
+        tracking_number: outcome.tracking,
+        status,
+        say:
+          NOT_RESCHEDULABLE_SAY[status] ??
+          "I'm sorry, this parcel can no longer be rescheduled.",
+      },
+    };
+  }
+  return outcome;
+}
+
+type SlotCheck =
+  | { slot: SlotInfo }
+  | { problem: ToolResult };
+
+function checkSlotArgument(
+  slotInput: string | null,
+  tracking: string,
+  region: string | null,
+  now: number,
+): SlotCheck {
+  if (slotInput === null) {
+    return {
+      problem: {
+        ok: false,
+        reason: "invalid_input",
+        say: "Which delivery window would you like?",
+      },
+    };
+  }
+  const info = parseSlotId(slotInput);
+  if (info === null) {
+    return {
+      problem: {
+        ok: false,
+        reason: "invalid_slot",
+        tracking_number: tracking,
+        say: "I'm sorry, I don't recognise that delivery window.",
+      },
+    };
+  }
+  if (info.start_ms <= now) {
+    return {
+      problem: {
+        ok: false,
+        reason: "slot_started",
+        tracking_number: tracking,
+        slot_id: info.slot_id,
+        say: "I'm sorry, that window has already started.",
+      },
+    };
+  }
+  if (region !== null && info.region !== region) {
+    return {
+      problem: {
+        ok: false,
+        reason: "wrong_region",
+        tracking_number: tracking,
+        slot_id: info.slot_id,
+        say: "That window is for a different area; I can only offer windows in your region.",
+      },
+    };
+  }
+  return { slot: info };
+}
+
+// ---- the tools ---------------------------------------------------------------
+
+async function toolVerifyCaller(ctx: ToolContext, args: ToolArgs): Promise<ToolResult> {
+  const trackingInput = argString(args, "tracking_number");
+  const postcodeInput = argString(args, "postcode");
+  if (trackingInput === null || postcodeInput === null) {
+    return {
+      ok: false,
+      reason: "invalid_input",
+      say: "I need both a tracking number and the delivery postcode to verify you.",
+    };
+  }
+  const tracking = normalizeTracking(trackingInput);
+  if (tracking === null) {
+    return { ok: false, reason: "invalid_input", say: INVALID_TRACKING_SAY };
+  }
+  const parcel = ctx.deps.parcel(tracking);
+  const postcode = normalizePostcode(postcodeInput);
+  if (postcode === null) {
+    return {
+      ok: false,
+      reason: "invalid_input",
+      say: "Sorry, the postcode should be six digits.",
+    };
+  }
+
+  const now = ctx.deps.now();
+  const verified = await timedActor(ctx, "Parcel.verifyPostcode", () =>
+    parcel.verifyPostcode(postcode, now),
+  );
+  if (verified === null) {
+    return { ok: false, reason: "internal_error", say: GENERIC_FAILURE_SAY };
+  }
+
+  if (verified.verified === "locked") {
+    const minutesLeft = Math.max(
+      1,
+      Math.ceil((verified.locked_until - now) / 60_000),
+    );
+    return {
+      ok: true,
+      verified: "locked",
+      tracking_number: tracking,
+      locked_for_minutes: minutesLeft,
+      say: `For security, this parcel is locked after too many attempts. Please call back in about ${minutesLeft} minutes.`,
+    };
+  }
+
+  if (verified.verified === "no") {
+    // Identical reply for an unknown parcel and a wrong postcode.
+    return {
+      ok: true,
+      verified: "no",
+      tracking_number: tracking,
+      say:
+        "I'm sorry, that doesn't match our records. Could you check the tracking number and postcode and try again?",
+    };
+  }
+
+  let recorded = false;
+  if (ctx.conversationId !== null) {
+    const session = ctx.deps.session(ctx.conversationId);
+    const record = await timedActor(ctx, "CallSession.recordVerifiedParcel", () =>
+      session.recordVerifiedParcel(tracking, now),
+    );
+    recorded = record !== null;
+  }
+  const name = verified.first_name;
+  return {
+    ok: true,
+    verified: "yes",
+    tracking_number: tracking,
+    first_name: name,
+    recorded_in_session: recorded,
+    say: `Thank you ${name}. I've verified you for parcel ${tracking}.`,
+  };
+}
+
+async function toolGetParcelStatus(ctx: ToolContext, args: ToolArgs): Promise<ToolResult> {
+  const outcome = await verifiedParcel(ctx, argString(args, "tracking_number"), {
+    flags: "none",
+  });
+  if ("failed" in outcome) return outcome.failed;
+
+  const { view, tracking } = outcome;
+  const status = view.status as ParcelStatus;
+  const slotInfo = view.slot_id !== null ? parseSlotId(view.slot_id) : null;
+  const say =
+    `Parcel ${tracking} for ${view.recipient_name}, a ${view.item}, is ${statusPhrase(status)}.` +
+    (slotInfo !== null ? ` It's currently scheduled for ${slotInfo.label}.` : "");
+  return {
+    ok: true,
+    tracking_number: tracking,
+    recipient_name: view.recipient_name,
+    item: view.item,
+    status: view.status,
+    region: view.region,
+    current_slot_id: view.slot_id,
+    current_slot_label: slotInfo !== null ? slotInfo.label : null,
+    say,
+  };
+}
+
+async function toolListDeliverySlots(ctx: ToolContext, args: ToolArgs): Promise<ToolResult> {
+  const outcome = await reschedulableParcel(ctx, argString(args, "tracking_number"));
+  if ("failed" in outcome) return outcome.failed;
+
+  const { view, tracking } = outcome;
+  const now = ctx.deps.now();
+  const candidates = view.region !== null ? upcomingSlots(now, view.region) : [];
+  const slots: { slot_id: string; label: string; places_left: number }[] = [];
+  for (const info of candidates) {
+    if (slots.length >= 3) break;
+    const slot: SlotClient = ctx.deps.slot(info.slot_id);
+    const left = await timedActor(ctx, "DeliverySlot.placesLeft", () =>
+      slot.placesLeft(now),
+    );
+    if (left === null) continue; // skip unreachable slot actor
+    if (left > 0) {
+      slots.push({ slot_id: info.slot_id, label: info.label, places_left: left });
+    }
+  }
+
+  if (slots.length === 0) {
+    return {
+      ok: true,
+      tracking_number: tracking,
+      slots: [],
+      say: "I'm sorry, there are no delivery windows with places left right now.",
+    };
+  }
+
+  const labels = slots.map((s) => s.label).join("; ");
+  return {
+    ok: true,
+    tracking_number: tracking,
+    slots,
+    say: `I have these delivery windows: ${labels}.`,
+  };
+}
+
+async function toolHoldSlot(ctx: ToolContext, args: ToolArgs): Promise<ToolResult> {
+  const outcome = await reschedulableParcel(ctx, argString(args, "tracking_number"));
+  if ("failed" in outcome) return outcome.failed;
+
+  // Tools 4-5 refuse when rescheduling is switched off.
+  const flags = await flagsFor(ctx);
+  if (flags === null) {
+    return { ok: false, reason: "kv_unavailable", say: GENERIC_FAILURE_SAY };
+  }
+  if (!flags.reschedule_enabled) {
+    return {
+      ok: false,
+      reason: "reschedule_disabled",
+      tracking_number: outcome.tracking,
+      say: "I'm sorry, rescheduling is temporarily unavailable.",
+    };
+  }
+
+  const now = ctx.deps.now();
+  const slotCheck = checkSlotArgument(
+    argString(args, "slot_id"),
+    outcome.tracking,
+    outcome.view.region,
+    now,
+  );
+  if ("problem" in slotCheck) return slotCheck.problem;
+  const info = slotCheck.slot;
+
+  const slot: SlotClient = ctx.deps.slot(info.slot_id);
+  const held = await timedActor(ctx, "DeliverySlot.hold", () =>
+    slot.hold(outcome.tracking, now),
+  );
+  if (held === null) {
+    return { ok: false, reason: "internal_error", say: GENERIC_FAILURE_SAY };
+  }
+  if (!held.ok) {
+    return {
+      ok: false,
+      reason: "full",
+      tracking_number: outcome.tracking,
+      slot_id: info.slot_id,
+      say: "I'm sorry, that window has just filled up.",
+    };
+  }
+  return {
+    ok: true,
+    tracking_number: outcome.tracking,
+    slot_id: info.slot_id,
+    label: info.label,
+    held_seconds: 180,
+    say: `I've put a three-minute hold on the ${info.label} window for you.`,
+  };
+}
+
+async function toolConfirmReschedule(ctx: ToolContext, args: ToolArgs): Promise<ToolResult> {
+  const outcome = await reschedulableParcel(ctx, argString(args, "tracking_number"));
+  if ("failed" in outcome) return outcome.failed;
+
+  const flags = await flagsFor(ctx);
+  if (flags === null) {
+    return { ok: false, reason: "kv_unavailable", say: GENERIC_FAILURE_SAY };
+  }
+  if (!flags.reschedule_enabled) {
+    return {
+      ok: false,
+      reason: "reschedule_disabled",
+      tracking_number: outcome.tracking,
+      say: "I'm sorry, rescheduling is temporarily unavailable.",
+    };
+  }
+
+  const now = ctx.deps.now();
+  const slotCheck = checkSlotArgument(
+    argString(args, "slot_id"),
+    outcome.tracking,
+    outcome.view.region,
+    now,
+  );
+  if ("problem" in slotCheck) return slotCheck.problem;
+  const info = slotCheck.slot;
+
+  const { tracking, parcel, view } = outcome;
+
+  // Idempotency, layer 1: the parcel is already booked into this slot.
+  if (view.slot_id === info.slot_id) {
+    return {
+      ok: true,
+      idempotent: true,
+      tracking_number: tracking,
+      slot_id: info.slot_id,
+      label: info.label,
+      say: `Your parcel is already scheduled for ${info.label}.`,
+    };
+  }
+
+  const slot: SlotClient = ctx.deps.slot(info.slot_id);
+  const confirmed = await timedActor(ctx, "DeliverySlot.confirm", () =>
+    slot.confirm(tracking, now),
+  );
+  if (confirmed === null) {
+    return { ok: false, reason: "internal_error", say: GENERIC_FAILURE_SAY };
+  }
+  if (!confirmed.ok) {
+    // Idempotency, layer 2, also lives inside the slot actor's bookings; we
+    // only reach here when this parcel has no live hold and no booking.
+    return {
+      ok: false,
+      reason: confirmed.reason === "hold_expired" ? "hold_expired" : "no_hold",
+      tracking_number: tracking,
+      slot_id: info.slot_id,
+      say: "I'm sorry, that hold has expired. Please choose a window again.",
+    };
+  }
+
+  const assigned = await timedActor(ctx, "Parcel.assignSlot", () =>
+    parcel.assignSlot(info.slot_id),
+  );
+  if (assigned === null || !assigned.ok) {
+    return { ok: false, reason: "internal_error", say: GENERIC_FAILURE_SAY };
+  }
+
+  // Free the parcel's previous place (its old slot); best effort.
+  const previousSlotId = assigned.previous_slot_id;
+  if (previousSlotId !== null && previousSlotId !== info.slot_id) {
+    await timedActor(ctx, "DeliverySlot.release", () =>
+      ctx.deps.slot(previousSlotId).release(tracking),
+    );
+  }
+
+  return {
+    ok: true,
+    tracking_number: tracking,
+    slot_id: info.slot_id,
+    label: info.label,
+    previous_slot_id: previousSlotId,
+    say: `All set — your parcel is now scheduled for ${info.label}.`,
+  };
+}
+
+async function toolCreateEscalationTicket(ctx: ToolContext, args: ToolArgs): Promise<ToolResult> {
+  if (ctx.conversationId === null) {
+    return { ok: false, reason: "no_conversation", say: NO_CONVERSATION_SAY };
+  }
+  const reason = argString(args, "reason");
+  const summary = argString(args, "summary");
+  if (reason === null || summary === null) {
+    return {
+      ok: false,
+      reason: "invalid_input",
+      say: "Could you tell me briefly what's gone wrong so I can log it?",
+    };
+  }
+
+  const flags = await flagsFor(ctx);
+  if (flags === null) {
+    return { ok: false, reason: "kv_unavailable", say: GENERIC_FAILURE_SAY };
+  }
+  if (!flags.escalation_enabled) {
+    return {
+      ok: false,
+      reason: "escalation_disabled",
+      say: "I'm sorry, we can't create tickets right now.",
+    };
+  }
+
+  const session = ctx.deps.session(ctx.conversationId);
+  const ticket = await timedActor(ctx, "CallSession.ensureTicket", () =>
+    session.ensureTicket(ctx.deps.now()),
+  );
+  if (ticket === null) {
+    return { ok: false, reason: "internal_error", say: GENERIC_FAILURE_SAY };
+  }
+  return {
+    ok: true,
+    ticket_id: ticket.ticket_id,
+    created: ticket.created,
+    escalation_reason: reason,
+    summary,
+    say: `I've created ticket ${ticket.ticket_id}; a colleague will follow up on this right away.`,
+  };
+}
+
+// ---- registry ---------------------------------------------------------------
+
+export function listTools(): ToolDefinition[] {
+  return [
+    {
+      name: "verify_caller",
+      description:
+        "Verify the caller with a tracking number (MP plus four digits) and the six-digit delivery postcode. " +
+        "Verified can be yes, no (wrong or unknown details — the reply is the same either way), or locked after five failed attempts.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          tracking_number: {
+            type: "string",
+            description: "Tracking number as spoken, e.g. 'm p 1 0 0 1' or 'MP 1001'.",
+          },
+          postcode: {
+            type: "string",
+            description: "Six-digit delivery postcode as spoken, e.g. '52 01 23'.",
+          },
+        },
+        required: ["tracking_number", "postcode"],
+      },
+    },
+    {
+      name: "get_parcel_status",
+      description:
+        "Get the current status and scheduled window of the verified parcel.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          tracking_number: { type: "string", description: "Tracking number, e.g. MP1001." },
+        },
+        required: ["tracking_number"],
+      },
+    },
+    {
+      name: "list_delivery_slots",
+      description:
+        "List up to three upcoming delivery windows with places left, for the verified parcel's region.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          tracking_number: { type: "string", description: "Tracking number, e.g. MP1001." },
+        },
+        required: ["tracking_number"],
+      },
+    },
+    {
+      name: "hold_slot",
+      description:
+        "Place a three-minute hold on one delivery window for the verified parcel. Use a slot_id from list_delivery_slots.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          tracking_number: { type: "string", description: "Tracking number, e.g. MP1001." },
+          slot_id: { type: "string", description: "Slot id, e.g. 2026-12-28_am_east." },
+        },
+        required: ["tracking_number", "slot_id"],
+      },
+    },
+    {
+      name: "confirm_reschedule",
+      description:
+        "Confirm the hold on a delivery window and reschedule the parcel into it. Repeat calls are safe: confirming twice never takes a second place.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          tracking_number: { type: "string", description: "Tracking number, e.g. MP1001." },
+          slot_id: { type: "string", description: "Slot id, e.g. 2026-12-28_am_east." },
+        },
+        required: ["tracking_number", "slot_id"],
+      },
+    },
+    {
+      name: "create_escalation_ticket",
+      description:
+        "Create a ticket to escalate to a human colleague. One ticket per call; asking again returns the same ticket id.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          reason: {
+            type: "string",
+            description: "Short reason for the escalation, e.g. 'parcel delayed twice'.",
+          },
+          summary: {
+            type: "string",
+            description: "One-sentence summary of the caller's problem.",
+          },
+        },
+        required: ["reason", "summary"],
+      },
+    },
+  ];
+}
+
+export async function callTool(ctx: ToolContext, name: string, args: ToolArgs): Promise<ToolResult> {
+  switch (name) {
+    case "verify_caller":
+      return toolVerifyCaller(ctx, args);
+    case "get_parcel_status":
+      return toolGetParcelStatus(ctx, args);
+    case "list_delivery_slots":
+      return toolListDeliverySlots(ctx, args);
+    case "hold_slot":
+      return toolHoldSlot(ctx, args);
+    case "confirm_reschedule":
+      return toolConfirmReschedule(ctx, args);
+    case "create_escalation_ticket":
+      return toolCreateEscalationTicket(ctx, args);
+    default:
+      return { ok: false, reason: "unknown_tool", say: "I'm sorry, I can't do that." };
+  }
+}

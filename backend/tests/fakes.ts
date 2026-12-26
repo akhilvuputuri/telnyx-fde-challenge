@@ -1,0 +1,344 @@
+// Test doubles for unit tests. Deliberately NOT a reimplementation of the
+// actors: the real StatefulActor subclasses (Parcel, DeliverySlot,
+// CallerProfile, CallSession) are instantiated here exactly as the platform
+// runtime instantiates them — `new Subclass(ctx, env)` with `ctx` supplying
+// only `id` and a storage surface. A keyed promise queue mirrors the
+// platform's serialised per-instance dispatch, and a single alarm slot per
+// instance stands in for `ctx.storage.setAlarm`; tests can fire it to run
+// the real `alarm()` handler.
+
+import type { ActorContext, AlarmInfo } from "@telnyx/edge-runtime";
+import { Parcel } from "../src/actors/parcel.ts";
+import type { ParcelState } from "../src/actors/parcel.ts";
+import { DeliverySlot } from "../src/actors/deliverySlot.ts";
+import type { SlotState } from "../src/actors/deliverySlot.ts";
+import { SLOT_STATE_KEY } from "../src/actors/deliverySlot.ts";
+import { CallerProfile } from "../src/actors/callerProfile.ts";
+import { CallSession } from "../src/actors/callSession.ts";
+import type { HotlineDeps } from "../src/deps.ts";
+import type {
+  ParcelClient,
+  ProfileClient,
+  SessionClient,
+  SlotClient,
+} from "../src/deps.ts";
+import { FlagsService } from "../src/flags.ts";
+import type { ToolContext } from "../src/tools.ts";
+import { setLogSink } from "../src/log.ts";
+import { generateKeyPairSync, sign as edSign } from "node:crypto";
+
+export class Mutex {
+  private tail: Promise<unknown> = Promise.resolve();
+
+  run<T>(fn: () => Promise<T>): Promise<T> {
+    const result = this.tail.then(
+      () => fn(),
+      () => fn(),
+    );
+    this.tail = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    return result;
+  }
+}
+
+interface FakeStorageHost {
+  map: Map<string, unknown>;
+  alarmAt: number | null;
+}
+
+class FakeStorage {
+  private readonly host: FakeStorageHost;
+
+  constructor(host: FakeStorageHost) {
+    this.host = host;
+  }
+
+  async get<T = unknown>(key: string): Promise<T | undefined> {
+    return this.host.map.has(key) ? (this.host.map.get(key) as T) : undefined;
+  }
+
+  async put(key: string, value: unknown): Promise<void> {
+    this.host.map.set(key, value);
+  }
+
+  async delete(key: string): Promise<boolean> {
+    return this.host.map.delete(key);
+  }
+
+  deleteAll(): Promise<void> {
+    this.host.map.clear();
+    this.host.alarmAt = null;
+    return Promise.resolve();
+  }
+
+  async setAlarm(when: number): Promise<void> {
+    this.host.alarmAt = when;
+  }
+
+  async getAlarm(): Promise<number | null> {
+    return this.host.alarmAt;
+  }
+
+  async deleteAlarm(): Promise<void> {
+    this.host.alarmAt = null;
+  }
+}
+
+function makeCtx(
+  host: FakeStorageHost,
+  name: string,
+): { ctx: ActorContext; storage: FakeStorage } {
+  const storage = new FakeStorage(host);
+  const ctx = {
+    id: name,
+    storage,
+    blockConcurrencyWhile: <T>(fn: () => Promise<T>): Promise<T> => fn(),
+    setAlarm: (when: number) => storage.setAlarm(when),
+  } as unknown as ActorContext;
+  return { ctx, storage };
+}
+
+function emptyEnv(): Env {
+  return {} as unknown as Env;
+}
+
+export interface FakeDepsOptions {
+  now?: () => number;
+  // What the flags KV read returns (null => defaults). Throw to simulate KV
+  // failure; pair with kvReadMs to simulate slowness.
+  flagsRead?: () => string | null;
+  kvReadMs?: number;
+  backgroundFlags?: boolean;
+}
+
+export interface FakeDeps extends HotlineDeps {
+  // Direct handles for tests:
+  alarmAt(slotId: string): number | null;
+  deliverAlarm(slotId: string): Promise<void>;
+  slotState(slotId: string): SlotState | null;
+  parcelState(tracking: string): ParcelState | null;
+}
+
+interface SlotEntry {
+  host: FakeStorageHost;
+  actor: DeliverySlot;
+  mutex: Mutex;
+}
+
+export function makeFakeDeps(opts: FakeDepsOptions = {}): FakeDeps {
+  const now = opts.now ?? (() => Date.now());
+
+  const hosts = new Map<string, FakeStorageHost>();
+  const hostFor = (kind: string, name: string): FakeStorageHost => {
+    const key = `${kind}:${name}`;
+    let host = hosts.get(key);
+    if (host === undefined) {
+      host = { map: new Map(), alarmAt: null };
+      hosts.set(key, host);
+    }
+    return host;
+  };
+
+  const mutexes = new Map<string, Mutex>();
+  const mutexFor = (key: string): Mutex => {
+    let m = mutexes.get(key);
+    if (m === undefined) {
+      m = new Mutex();
+      mutexes.set(key, m);
+    }
+    return m;
+  };
+
+  const parcels = new Map<string, { host: FakeStorageHost; actor: Parcel }>();
+  const slots = new Map<string, SlotEntry>();
+  const profiles = new Map<string, { host: FakeStorageHost; actor: CallerProfile }>();
+  const sessions = new Map<string, { host: FakeStorageHost; actor: CallSession }>();
+
+  const flagsService = new FlagsService({
+    read: () =>
+      new Promise<string | null>((resolve, reject) => {
+        const deliver = () => {
+          if (opts.flagsRead === undefined) {
+            resolve(null);
+            return;
+          }
+          try {
+            resolve(opts.flagsRead());
+          } catch (err) {
+            reject(err instanceof Error ? err : new Error(String(err)));
+          }
+        };
+        if (opts.kvReadMs !== undefined) {
+          setTimeout(deliver, opts.kvReadMs);
+        } else {
+          deliver();
+        }
+      }),
+    now,
+    background: opts.backgroundFlags ?? false,
+  });
+
+  return {
+    now,
+    flags: flagsService,
+
+    parcel: (tracking: string): ParcelClient => {
+      let entry = parcels.get(tracking);
+      if (entry === undefined) {
+        const host = hostFor("parcel", tracking);
+        entry = { host, actor: new Parcel(makeCtx(host, tracking).ctx, emptyEnv()) };
+        parcels.set(tracking, entry);
+      }
+      const { actor } = entry;
+      const mutex = mutexFor(`parcel:${tracking}`);
+      return {
+        ping: () => actor.ping(),
+        verifyPostcode: (postcode: string, t: number) =>
+          mutex.run(() => actor.verifyPostcode(postcode, t)),
+        getView: () => mutex.run(() => actor.getView()),
+        assignSlot: (slotId: string) => mutex.run(() => actor.assignSlot(slotId)),
+      };
+    },
+
+    slot: (slotId: string): SlotClient => {
+      let entry = slots.get(slotId);
+      if (entry === undefined) {
+        const host = hostFor("slot", slotId);
+        const actor = new DeliverySlot(makeCtx(host, slotId).ctx, emptyEnv());
+        entry = { host, actor, mutex: mutexFor(`slot:${slotId}`) };
+        slots.set(slotId, entry);
+      }
+      const { actor, mutex } = entry;
+      return {
+        hold: (tracking: string, t: number) =>
+          mutex.run(() => actor.hold(tracking, t)),
+        confirm: (tracking: string, t: number) =>
+          mutex.run(() => actor.confirm(tracking, t)),
+        release: (tracking: string) => mutex.run(() => actor.release(tracking)),
+        placesLeft: (t: number) => mutex.run(() => actor.placesLeft(t)),
+      };
+    },
+
+    profile: (digits: string): ProfileClient => {
+      let entry = profiles.get(digits);
+      if (entry === undefined) {
+        const host = hostFor("profile", digits);
+        entry = { host, actor: new CallerProfile(makeCtx(host, digits).ctx, emptyEnv()) };
+        profiles.set(digits, entry);
+      }
+      const { actor } = entry;
+      const mutex = mutexFor(`profile:${digits}`);
+      return {
+        touch: (t: number) => mutex.run(() => actor.touch(t)),
+      };
+    },
+
+    session: (conversationId: string): SessionClient => {
+      let entry = sessions.get(conversationId);
+      if (entry === undefined) {
+        const host = hostFor("session", conversationId);
+        entry = {
+          host,
+          actor: new CallSession(makeCtx(host, conversationId).ctx, emptyEnv()),
+        };
+        sessions.set(conversationId, entry);
+      }
+      const { actor } = entry;
+      const mutex = mutexFor(`session:${conversationId}`);
+      return {
+        recordVerifiedParcel: (tracking: string, t: number) =>
+          mutex.run(() => actor.recordVerifiedParcel(tracking, t)),
+        isVerifiedForParcel: (tracking: string) =>
+          mutex.run(() => actor.isVerifiedForParcel(tracking)),
+        ensureTicket: (t: number) => mutex.run(() => actor.ensureTicket(t)),
+      };
+    },
+
+    alarmAt: (slotId: string): number | null => {
+      const entry = slots.get(slotId);
+      return entry === undefined ? null : entry.host.alarmAt;
+    },
+
+    deliverAlarm: async (slotId: string): Promise<void> => {
+      const entry = slots.get(slotId);
+      if (entry === undefined) return;
+      const info: AlarmInfo = { retryCount: 0, isRetry: false };
+      await entry.actor.alarm(info);
+    },
+
+    slotState: (slotId: string): SlotState | null => {
+      const entry = slots.get(slotId);
+      if (entry === undefined) return null;
+      return (entry.host.map.get(SLOT_STATE_KEY) as SlotState | undefined) ?? null;
+    },
+
+    parcelState: (tracking: string): ParcelState | null => {
+      const entry = parcels.get(tracking);
+      if (entry === undefined) return null;
+      return (entry.host.map.get("state") as ParcelState | undefined) ?? null;
+    },
+  };
+}
+
+// Build a context for direct callTool tests.
+export function toolCtx(
+  deps: HotlineDeps,
+  opts: {
+    requestId?: string;
+    conversationId?: string | null;
+    callControlId?: string | null;
+  } = {},
+): ToolContext {
+  return {
+    requestId: opts.requestId ?? "req-test",
+    conversationId: opts.conversationId === undefined ? null : opts.conversationId,
+    callControlId: opts.callControlId === undefined ? null : opts.callControlId,
+    deps,
+    actorMs: 0,
+    kvMs: 0,
+  };
+}
+
+export interface LogCapture {
+  lines: Record<string, unknown>[];
+  strings: string[];
+  restore(): void;
+}
+
+export function captureLogs(): LogCapture {
+  const lines: Record<string, unknown>[] = [];
+  const strings: string[] = [];
+  setLogSink((line: string) => {
+    strings.push(line);
+    lines.push(JSON.parse(line) as Record<string, unknown>);
+  });
+  return {
+    lines,
+    strings,
+    restore: () => {
+      setLogSink((line: string) => {
+        console.log(line);
+      });
+    },
+  };
+}
+
+// A throwaway Ed25519 signer that mimics Telnyx's webhook signing.
+export function makeTestSigner(): {
+  publicKeyBase64: string;
+  sign(timestampSeconds: number, rawBody: string): string;
+} {
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const spki = publicKey.export({ format: "der", type: "spki" });
+  const raw = spki.subarray(spki.length - 32);
+  return {
+    publicKeyBase64: raw.toString("base64"),
+    sign: (timestampSeconds: number, rawBody: string): string => {
+      const message = Buffer.from(`${timestampSeconds}|${rawBody}`);
+      const signature = edSign(null, message, privateKey);
+      return signature.toString("base64");
+    },
+  };
+}

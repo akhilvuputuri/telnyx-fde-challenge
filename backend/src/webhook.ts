@@ -1,0 +1,217 @@
+// The assistant's dynamic-variables webhook (POST /webhook/variables).
+//
+// Verified fail-closed with Telnyx's Ed25519 signature over
+// `${timestamp}|${rawBody}`. Answers within a 1.2 s budget no matter what
+// the dependencies do: caller identity comes from the seed table (caller ID
+// is used for greeting only, never for authorisation), the call counter from
+// a CallerProfile actor, and the flags from the KV cache. If a dependency is
+// slow or fails, we still return 200 with safe defaults and log
+// `degraded: true` with the reason.
+
+import { verifyWebhookSignature } from "./auth.ts";
+import { lookupCaller } from "./seed.ts";
+import { digitsOnly, maskPhone, withTimeout } from "./util.ts";
+import { logLine, errorMessage } from "./log.ts";
+import type { HotlineDeps } from "./deps.ts";
+import { DEFAULT_FLAGS } from "./flags.ts";
+import type { Flags } from "./flags.ts";
+
+const WEBHOOK_BUDGET_MS = 1_200;
+
+export interface WebhookCallbackConfig {
+  requestId: string;
+  deps: HotlineDeps;
+  // TELNYX_PUBLIC_KEY (base64, raw 32 bytes); undefined => 503, fail closed.
+  publicKey: string | undefined;
+  budgetMs?: number;
+}
+
+export interface WebhookSignatureHeaders {
+  timestampHeader: string | null;
+  signatureHeader: string | null;
+}
+
+// All response values must be strings; nested under dynamic_variables
+// (a flat object is ignored by the assistant).
+export type DynamicVariables = Record<string, string>;
+
+export interface WebhookOutcome {
+  status: number;
+  body:
+    | { dynamic_variables: DynamicVariables }
+    | { error: string };
+}
+
+interface WebhookPayload {
+  endUserTarget: string; // caller phone (E.164-ish), spoofable: greeting only
+  callControlId: string | null;
+  conversationId: string | null;
+}
+
+function extractPayload(parsed: unknown): WebhookPayload | null {
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return null;
+  }
+  const data = (parsed as Record<string, unknown>)["data"];
+  if (data === null || typeof data !== "object" || Array.isArray(data)) {
+    return null;
+  }
+  const payload = (data as Record<string, unknown>)["payload"];
+  if (payload === null || typeof payload !== "object" || Array.isArray(payload)) {
+    return null;
+  }
+  const record = payload as Record<string, unknown>;
+  const endUserTarget =
+    typeof record["telnyx_end_user_target"] === "string"
+      ? (record["telnyx_end_user_target"] as string)
+      : typeof record["from"] === "string"
+        ? (record["from"] as string)
+        : "";
+  const callControlId =
+    typeof record["call_control_id"] === "string" ? (record["call_control_id"] as string) : null;
+  const conversationId =
+    typeof record["telnyx_conversation_id"] === "string"
+      ? (record["telnyx_conversation_id"] as string)
+      : null;
+  return { endUserTarget, callControlId, conversationId };
+}
+
+export async function handleVariablesWebhook(
+  rawBody: string,
+  headers: WebhookSignatureHeaders,
+  cfg: WebhookCallbackConfig,
+): Promise<WebhookOutcome> {
+  const start = cfg.deps.now();
+  const requestId = cfg.requestId;
+  const now = () => cfg.deps.now();
+  const budget = cfg.budgetMs ?? WEBHOOK_BUDGET_MS;
+
+  const finish = (outcome: WebhookOutcome, extra: Record<string, unknown>): WebhookOutcome => {
+    logLine("info", "webhook", {
+      request_id: requestId,
+      ...extra,
+      duration_ms: now() - start,
+    });
+    return outcome;
+  };
+
+  const sig = verifyWebhookSignature({
+    rawBody,
+    timestampHeader: headers.timestampHeader,
+    signatureHeader: headers.signatureHeader,
+    publicKeyBase64: cfg.publicKey,
+    nowMs: now(),
+  });
+  if (!sig.ok) {
+    return finish(
+      { status: sig.status, body: { error: sig.reason } },
+      { trace_id: null, outcome: "rejected", reason: sig.reason, degraded: false },
+    );
+  }
+
+  let payload: WebhookPayload | null = null;
+  try {
+    payload = extractPayload(JSON.parse(rawBody));
+  } catch {
+    payload = null;
+  }
+
+  const traceId = payload !== null ? (payload.conversationId ?? payload.callControlId) : null;
+  const digits = payload !== null ? digitsOnly(payload.endUserTarget) : "";
+  const identity = lookupCaller(digits);
+
+  // Run the two dependencies concurrently under the remaining budget.
+  const deadline = start + budget;
+  const remaining = deadline - now();
+
+  const flagsStart = now();
+  const flagsRace = withTimeout(
+    Promise.resolve(cfg.deps.flags.get(Math.min(700, remaining))),
+    Math.max(remaining, 1),
+  );
+
+  const profileStart = now();
+  const profilePromise = payload === null ? Promise.resolve(null) : cfg.deps.profile(digits).touch(now());
+  const profileRace = withTimeout(profilePromise, Math.max(deadline - now(), 1));
+
+  const [flagsOutcome, profileOutcome] = await Promise.all([
+    flagsRace.then((r) => {
+      const ms = now() - flagsStart;
+      logLine("info", "dependency", {
+        request_id: requestId,
+        trace_id: traceId,
+        dep: "kv.flags",
+        outcome: r.ok ? "ok" : r.timedOut ? "timeout" : "error",
+        duration_ms: ms,
+        kv_ms: ms,
+        degraded: r.ok ? null : r.error ?? "timeout",
+      });
+      return r;
+    }),
+    profileRace.then((r) => {
+      const ms = now() - profileStart;
+      logLine("info", "dependency", {
+        request_id: requestId,
+        trace_id: traceId,
+        dep: "CallerProfile.touch",
+        outcome: r.ok ? "ok" : r.timedOut ? "timeout" : "error",
+        duration_ms: ms,
+        actor_ms: ms,
+        error: r.ok ? null : r.error ?? (r.timedOut ? "timeout" : errorMessage(r)),
+      });
+      return r;
+    }),
+  ]);
+
+  // Degrade bookkeeping.
+  const degradedReasons: string[] = [];
+  let flags: Flags;
+  if (flagsOutcome.ok) {
+    flags = flagsOutcome.value.flags;
+    if (flagsOutcome.value.degraded !== null) {
+      degradedReasons.push(`flags_${flagsOutcome.value.degraded}`);
+    }
+  } else {
+    flags = DEFAULT_FLAGS;
+    degradedReasons.push(flagsOutcome.timedOut ? "flags_timeout" : "flags_error");
+  }
+
+  let callCount = "1"; // safe default for the greeting
+  let actorMs = 0;
+  if (profileOutcome.ok && profileOutcome.value !== null) {
+    actorMs = now() - profileStart;
+    callCount = String(profileOutcome.value.count);
+  } else if (profileOutcome.ok) {
+    // payload unparsable: no profile to read, not a dependency failure
+    actorMs = 0;
+  } else {
+    actorMs = now() - profileStart;
+    degradedReasons.push(profileOutcome.timedOut ? "profile_timeout" : "profile_error");
+  }
+
+  const variables: DynamicVariables = {
+    caller_known: identity !== null ? "yes" : "no",
+    first_name: identity !== null ? identity.first_name : "there",
+    call_count: callCount,
+    open_tracking_number: identity !== null ? (identity.openTrackingNumber ?? "") : "",
+    verified: "no", // caller ID is spoofable: never verified from this webhook
+    reschedule_enabled: flags.reschedule_enabled ? "yes" : "no",
+    escalation_enabled: flags.escalation_enabled ? "yes" : "no",
+  };
+
+  const degraded = degradedReasons.length > 0;
+  return finish(
+    { status: 200, body: { dynamic_variables: variables } },
+    {
+      trace_id: traceId,
+      outcome: degraded ? "degraded" : "ok",
+      degraded,
+      reason: degraded ? degradedReasons.join(",") : null,
+      payload_parsed: payload !== null,
+      caller_masked: maskPhone(digits),
+      caller_known: identity !== null,
+      actor_ms: actorMs,
+      kv_ms: now() - flagsStart,
+    },
+  );
+}

@@ -1,0 +1,32 @@
+name = "parcel-hotline"
+main = "src/index.ts"
+compatibility_date = "2026-05-01"
+
+[[actors]]
+binding = "PARCEL"
+type = "Parcel"
+
+[[actors]]
+binding = "DELIVERY_SLOT"
+type = "DeliverySlot"
+
+[[actors]]
+binding = "CALLER_PROFILE"
+type = "CallerProfile"
+
+[[actors]]
+binding = "CALL_SESSION"
+type = "CallSession"
+
+# Secrets are org-scoped and injected as plain environment variables
+# (process.env) on deploy. This project reads:
+#   MCP_TOKEN          - bearer token required by POST /mcp
+#   TELNYX_PUBLIC_KEY  - org Ed25519 public key (base64, raw 32 bytes) for webhook signatures
+# Set them with:  telnyx-edge secrets add <NAME> <value>   then re-ship.
+
+[storage.kv.FLAGS]
+id = "20a416ab-e1d2-4f51-be7f-30c228c55363"
+
+[edge_compute]
+func_id = "a8fbb8bc-9a2e-4040-b3d7-8bcdd6d8108d"
+func_name = "parcel-hotline"
