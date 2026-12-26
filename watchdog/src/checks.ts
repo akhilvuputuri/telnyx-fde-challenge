@@ -71,82 +71,39 @@ export function evalWebhook(status: number): EvalResult {
   return fail(`http_${status}`);
 }
 
-const FIVE_WINDOW_KEY = /(^|[^0-9])5([^0-9]|$)/;
-const FIVE_ALIASES = ["five", "300"];
-
-function looksLikeFiveMinuteKey(key: string): boolean {
-  if (FIVE_WINDOW_KEY.test(key)) return true;
-  const lower = key.toLowerCase();
-  return FIVE_ALIASES.some((alias) => lower.includes(alias));
-}
-
 function numberOr(v: unknown): number | null {
   return typeof v === "number" && Number.isFinite(v) ? v : null;
 }
 
-function isStatsEntry(v: unknown): v is Record<string, unknown> {
-  const e = asObject(v);
-  if (e === null) return false;
-  return (
-    numberOr(e.errors) !== null ||
-    numberOr(e.error) !== null ||
-    numberOr(e.count) !== null ||
-    numberOr(e.total) !== null
-  );
-}
-
-function errorsOf(entry: Record<string, unknown>): number {
-  return numberOr(entry.errors) ?? numberOr(entry.error) ?? 0;
-}
-
-function totalCountOf(entry: Record<string, unknown>): number {
-  return numberOr(entry.count) ?? numberOr(entry.total) ?? errorsOf(entry);
-}
-
-function isPerNameStats(v: unknown): v is Record<string, Record<string, unknown>> {
-  const obj = asObject(v);
-  if (obj === null) return false;
-  let entries = 0;
-  for (const value of Object.values(obj)) {
-    if (isStatsEntry(value)) entries++;
-  }
-  return entries > 0;
-}
-
-export function findFiveMinuteWindow(
-  value: unknown,
-  depth = 0,
-): Record<string, Record<string, unknown>> | null {
+export function readFiveMinuteWindow(value: unknown): Record<string, unknown> | null {
   const obj = asObject(value);
-  if (obj === null || depth > 2) return null;
-  for (const [key, val] of Object.entries(obj)) {
-    if (looksLikeFiveMinuteKey(key) && isPerNameStats(val)) return val;
-  }
-  for (const val of Object.values(obj)) {
-    const nested = findFiveMinuteWindow(val, depth + 1);
-    if (nested !== null) return nested;
-  }
-  return null;
+  if (obj === null) return null;
+  return asObject(obj.last_5_minutes);
 }
 
 export interface MetricsBreach {
   name: string;
   errors: number;
   count: number;
+  refused: number;
+  denominator: number;
   rate: number;
 }
 
 export function findMetricsBreach(
-  window: Record<string, Record<string, unknown>>,
+  window: Record<string, unknown>,
 ): MetricsBreach | null {
   for (const [name, entry] of Object.entries(window)) {
-    if (!isStatsEntry(entry)) continue;
-    const errors = errorsOf(entry);
+    const stats = asObject(entry);
+    if (stats === null) continue;
+    const errors = numberOr(stats.errors) ?? 0;
     if (errors < 3) continue;
-    const count = totalCountOf(entry);
-    const rate = count > 0 ? errors / count : 1;
-    if (rate >= 0.2) {
-      return { name, errors, count, rate };
+    const count = numberOr(stats.count) ?? 0;
+    const refused = numberOr(stats.refused) ?? 0;
+    const denominator = count - refused;
+    const rate = denominator > 0 ? errors / denominator : 1;
+    if (denominator <= 0 || rate >= 0.2) {
+      return { name, errors, count, refused, denominator, rate };
     }
   }
   return null;
@@ -156,7 +113,7 @@ export function evalMetrics(status: number, body: ParsedBody): EvalResult {
   if (status === 404) return { outcome: "unavailable", reason: "not_available" };
   if (status !== 200) return fail(`http_${status}`);
   if (!body.ok) return fail("bad_json");
-  const window = findFiveMinuteWindow(body.value);
+  const window = readFiveMinuteWindow(body.value);
   if (window === null) return fail("no_5m_window");
   const breach = findMetricsBreach(window);
   if (breach !== null) return fail(`error_rate:${breach.name}`);

@@ -4,6 +4,7 @@ export const TICK_MS = 20_000;
 export const CHECK_TIMEOUT_MS = 8_000;
 export const ALERT_TIMEOUT_MS = 5_000;
 export const STALE_MS = 60_000;
+export const LOST_ALARM_GRACE_MS = 60_000;
 export const DOWN_AFTER = 2;
 export const UP_AFTER = 2;
 export const MAX_TICKS = 200;

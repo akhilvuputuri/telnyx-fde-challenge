@@ -11,6 +11,7 @@ import {
   ALERT_URL_ENV,
   CHECK_TIMEOUT_MS,
   DEFAULT_TARGET,
+  LOST_ALARM_GRACE_MS,
   TICK_MS,
   TARGET_ENV,
   buildStatus,
@@ -24,6 +25,7 @@ export const STATE_KEY = "state/v1";
 export interface StartResult {
   armed: boolean;
   already_armed: boolean;
+  recovered_lost_alarm: boolean;
   target: string;
 }
 
@@ -74,7 +76,12 @@ export class Watch extends StatefulActor {
     const t0 = this.now();
     const state = await this.load();
     const target = this.target();
-    if (state.armed) {
+    const alarmAt = await this.ctx.storage.getAlarm();
+    const running = alarmAt !== null && alarmAt >= t0 - LOST_ALARM_GRACE_MS;
+    if (running) {
+      if (!state.armed) {
+        await this.ctx.storage.put(STATE_KEY, { ...state, armed: true, started_at: state.started_at ?? t0 });
+      }
       logLine("info", "start", {
         request_id: null,
         trace_id: null,
@@ -82,20 +89,28 @@ export class Watch extends StatefulActor {
         already_armed: true,
         duration_ms: this.now() - t0,
       });
-      return { armed: true, already_armed: true, target };
+      return { armed: true, already_armed: true, recovered_lost_alarm: false, target };
     }
+    const recoveredLostAlarm = state.armed;
     const next: WatchState = { ...state, armed: true, started_at: state.started_at ?? t0 };
     await this.ctx.storage.put(STATE_KEY, next);
     await this.ctx.storage.setAlarm(t0 + TICK_MS);
-    logLine("info", "start", {
+    const fields = {
       request_id: null,
       trace_id: null,
       armed: true,
       already_armed: false,
+      recovered_lost_alarm: recoveredLostAlarm,
+      old_alarm_at: alarmAt,
       next_tick_at: isoOrNull(t0 + TICK_MS),
       duration_ms: this.now() - t0,
-    });
-    return { armed: true, already_armed: false, target };
+    };
+    if (recoveredLostAlarm) {
+      logLine("error", "rearmed_lost_alarm", fields);
+    } else {
+      logLine("info", "start", fields);
+    }
+    return { armed: true, already_armed: false, recovered_lost_alarm: recoveredLostAlarm, target };
   }
 
   async status(): Promise<StatusPayload> {

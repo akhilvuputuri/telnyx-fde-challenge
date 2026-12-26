@@ -7,7 +7,6 @@ import {
   evalDeep,
   evalMetrics,
   evalWebhook,
-  findFiveMinuteWindow,
   runChecks,
 } from "../src/checks.ts";
 
@@ -77,16 +76,52 @@ test("metrics: a breach in the 60-minute window alone does not fail", () => {
   assert.deepEqual(evalMetrics(200, PARSED(body)), { outcome: "pass", reason: null });
 });
 
-test("metrics: tolerates alternative 5-minute window key names", () => {
-  const body = { rows: { windows: { 5: { "dep:kv": { count: 4, errors: 3, refused: 0 } } } } };
-  const window = findFiveMinuteWindow(body);
-  assert.notEqual(window, null);
-  assert.deepEqual(evalMetrics(200, PARSED(body)), { outcome: "fail", reason: "error_rate:dep:kv" });
+test("metrics: an empty last_5_minutes window is a pass (a quiet hotline is not down)", () => {
+  assert.deepEqual(evalMetrics(200, PARSED({ last_5_minutes: {} })), { outcome: "pass", reason: null });
 });
 
-test("metrics: p50/p95 fields never look like a 5-minute window", () => {
-  const window = findFiveMinuteWindow({ p50: 12, p95: 80, count: 4 });
-  assert.equal(window, null);
+test("metrics: 3 errors + 15 refused of 18 is a breach (self-probes do not dilute)", () => {
+  const body = { last_5_minutes: { "webhook:variables": { count: 18, errors: 3, refused: 15, p50: 12, p95: 80 } } };
+  assert.deepEqual(evalMetrics(200, PARSED(body)), {
+    outcome: "fail",
+    reason: "error_rate:webhook:variables",
+  });
+});
+
+test("metrics: refused is subtracted, so 3 errors of 10 real requests is a breach", () => {
+  const body = { last_5_minutes: { "mcp:get_parcel": { count: 30, errors: 3, refused: 20, p50: 12, p95: 80 } } };
+  assert.deepEqual(evalMetrics(200, PARSED(body)), {
+    outcome: "fail",
+    reason: "error_rate:mcp:get_parcel",
+  });
+});
+
+test("metrics: a zero denominator with at least 3 errors is a breach", () => {
+  const body = { last_5_minutes: { "dep:kv": { count: 15, errors: 3, refused: 15 } } };
+  assert.deepEqual(evalMetrics(200, PARSED(body)), {
+    outcome: "fail",
+    reason: "error_rate:dep:kv",
+  });
+});
+
+test("metrics: a negative denominator with at least 3 errors is a breach", () => {
+  const body = { last_5_minutes: { "dep:actor": { count: 10, errors: 4, refused: 15 } } };
+  assert.deepEqual(evalMetrics(200, PARSED(body)), {
+    outcome: "fail",
+    reason: "error_rate:dep:actor",
+  });
+});
+
+test("metrics: fewer than 3 errors never breaches, even with a zero denominator", () => {
+  const body = { last_5_minutes: { "dep:kv": { count: 2, errors: 2, refused: 2 } } };
+  assert.deepEqual(evalMetrics(200, PARSED(body)), { outcome: "pass", reason: null });
+});
+
+test("metrics: only the exact last_5_minutes key is read, no key guessing", () => {
+  const body = { rows: { windows: { 5: { "dep:kv": { count: 4, errors: 3, refused: 0 } } } } };
+  assert.deepEqual(evalMetrics(200, PARSED(body)), { outcome: "fail", reason: "no_5m_window" });
+  const nullWindow = { last_5_minutes: null };
+  assert.deepEqual(evalMetrics(200, PARSED(nullWindow)), { outcome: "fail", reason: "no_5m_window" });
 });
 
 test("metrics: 200 without any 5-minute window fails with no_5m_window", () => {

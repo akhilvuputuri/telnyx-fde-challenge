@@ -18,20 +18,102 @@ test("start twice arms once: the second start changes nothing", async () => {
   assert.equal(host.storage.alarmAt, null);
 
   const first = await host.actor.start();
-  assert.deepEqual(first, { armed: true, already_armed: false, target: TARGET });
+  assert.deepEqual(first, { armed: true, already_armed: false, recovered_lost_alarm: false, target: TARGET });
   assert.equal(host.storage.alarmAt, 1_000_000 + 20_000);
   const setAlarmCalls = host.storage.events.filter((e) => e.startsWith("setAlarm:"));
   assert.equal(setAlarmCalls.length, 1);
 
   clk.advance(7_000);
   const second = await host.actor.start();
-  assert.deepEqual(second, { armed: true, already_armed: true, target: TARGET });
+  assert.deepEqual(second, { armed: true, already_armed: true, recovered_lost_alarm: false, target: TARGET });
   assert.equal(host.storage.alarmAt, 1_000_000 + 20_000);
   assert.equal(host.storage.events.filter((e) => e.startsWith("setAlarm:")).length, 1);
 
   const state = stored(host.storage);
   assert.equal(state?.armed, true);
   assert.equal(state?.started_at, 1_000_000);
+});
+
+test("a deleted alarm is re-armed by /start, which logs rearmed_lost_alarm at error level", async () => {
+  const clk = clock(1_000_000);
+  const host = makeWatchHost({ now: clk.now, target: TARGET, fetchFn: async () => emptyStatus(404) });
+  await host.actor.start();
+  const startedAt = stored(host.storage)?.started_at;
+  host.storage.alarmAt = null;
+  clk.advance(5_000);
+
+  const logs = captureLogs();
+  try {
+    const again = await host.actor.start();
+    assert.deepEqual(again, {
+      armed: true,
+      already_armed: false,
+      recovered_lost_alarm: true,
+      target: TARGET,
+    });
+    assert.equal(host.storage.alarmAt, 1_005_000 + 20_000);
+    const rearmLines = logs.lines.filter((line) => line.event === "rearmed_lost_alarm");
+    assert.equal(rearmLines.length, 1);
+    assert.equal(rearmLines[0].level, "error");
+    assert.equal(rearmLines[0].already_armed, false);
+    assert.equal(rearmLines[0].old_alarm_at, null);
+    const startLines = logs.lines.filter((line) => line.event === "rearmed_lost_alarm");
+    assert.equal(startLines.length, 1);
+    assert.equal(stored(host.storage)?.started_at, startedAt);
+    assert.equal(stored(host.storage)?.armed, true);
+  } finally {
+    logs.restore();
+  }
+});
+
+test("an alarm more than 60 s in the past is treated as lost and re-armed", async () => {
+  const clk = clock(1_000_000);
+  const host = makeWatchHost({ now: clk.now, target: TARGET, fetchFn: async () => emptyStatus(404) });
+  await host.actor.start();
+  assert.equal(host.storage.alarmAt, 1_020_000);
+
+  clk.set(1_100_000);
+  const again = await host.actor.start();
+  assert.deepEqual(again, {
+    armed: true,
+    already_armed: false,
+    recovered_lost_alarm: true,
+    target: TARGET,
+  });
+  assert.equal(host.storage.alarmAt, 1_120_000);
+  assert.equal(
+    host.storage.events.filter((e) => e.startsWith("setAlarm:")).length,
+    2,
+  );
+});
+
+test("an alarm within the 60 s grace counts as running and is not re-armed", async () => {
+  const clk = clock(1_000_000);
+  const host = makeWatchHost({ now: clk.now, target: TARGET, fetchFn: async () => emptyStatus(404) });
+  await host.actor.start();
+
+  clk.set(1_070_000);
+  const again = await host.actor.start();
+  assert.deepEqual(again, {
+    armed: true,
+    already_armed: true,
+    recovered_lost_alarm: false,
+    target: TARGET,
+  });
+  assert.equal(host.storage.alarmAt, 1_020_000);
+  assert.equal(host.storage.events.filter((e) => e.startsWith("setAlarm:")).length, 1);
+
+  clk.set(1_080_000);
+  const atBoundary = await host.actor.start();
+  assert.equal(atBoundary.already_armed, true);
+  assert.equal(atBoundary.recovered_lost_alarm, false);
+  assert.equal(host.storage.alarmAt, 1_020_000);
+
+  clk.set(1_080_001);
+  const justPastBoundary = await host.actor.start();
+  assert.equal(justPastBoundary.already_armed, false);
+  assert.equal(justPastBoundary.recovered_lost_alarm, true);
+  assert.equal(host.storage.alarmAt, 1_080_001 + 20_000);
 });
 
 test("an armed watchdog with no tick yet reports a stale status.json (503)", async () => {
