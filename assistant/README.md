@@ -11,7 +11,7 @@ locally installed dev tool the typecheck reuses is
 - `validate.ts` — offline checks; runs before every deploy.
 - `deploy.ts` — idempotent deploy (secret → MCP server → hangup tool → assistant) or `--dry-run`; importable, with an injectable fetch for tests.
 - `chat-test.ts` — scripted chat conversations with tool-level assertions.
-- `tests/` — `node:test` suites: deploys against a stubbed API, the chat-test pairing rules, and the spec-14 hardening (extra_meta, tightened verify_caller LLM edges, isolation scenario).
+- `tests/` — `node:test` suites: deploys against a stubbed API, the chat-test pairing rules, the spec-14 hardening (tightened verify_caller LLM edges, isolation scenario), and the spec-15 rules (hotline_* extra_meta names, reserved-key validation, no follow-up promises).
 
 ```mermaid
 flowchart TD
@@ -153,13 +153,17 @@ shortcut. `intent → verify` stays as the main entry.
   `api_key_ref` = the integration secret identified
   `merlion_hotline_mcp_token` (its value is the backend's `MCP_TOKEN`; never
   printed). `extra_meta` copies
-  `telnyx_conversation_id: "{{telnyx_conversation_id}}"`,
-  `telnyx_call_control_id: "{{call_control_id}}"` and
-  `telnyx_end_user_target: "{{telnyx_end_user_target}}"` into every
+  `hotline_conversation_id: "{{telnyx_conversation_id}}"`,
+  `hotline_call_control_id: "{{call_control_id}}"` and
+  `hotline_end_user_target: "{{telnyx_end_user_target}}"` into every
   tool call's `params._meta`, `{{variables}}` filled per conversation — the
-  measured way the conversation id reaches the backend (Telnyx sends no
-  `_meta` by default; an unfilled variable arrives as its literal text, which
-  the backend rejects, so every conversation keeps its own session).
+  measured way the conversation id reaches the backend on chat (Telnyx sends
+  no `_meta` there by itself; on voice it sets `telnyx_conversation_id`
+  itself, which the backend prefers; an unfilled variable arrives as its
+  literal text, which the backend rejects, so every conversation keeps its
+  own session). The keys are `hotline_*`-named because the telnyx_* names are
+  reserved — saving them fails live with a 400 — and `validate.ts` rejects
+  any `progressToken`/`telnyx_*` key so a deploy never tries.
   `store_fields_as_variables`: `verify_caller` → `verified`,
   `first_name`, `tracking_number` as `open_tracking_number`;
   `create_escalation_ticket` → `ticket_id`; `confirm_reschedule` → `label`
@@ -181,7 +185,7 @@ node --experimental-strip-types assistant/deploy.ts
 node --experimental-strip-types assistant/chat-test.ts
 
 # deploys against a stubbed API, plus the chat-test pairing rules
-node --experimental-strip-types --test assistant/tests/deploy.test.ts assistant/tests/pairing.test.ts assistant/tests/spec14.test.ts
+node --experimental-strip-types --test assistant/tests/deploy.test.ts assistant/tests/pairing.test.ts assistant/tests/spec14.test.ts assistant/tests/spec15.test.ts
 
 # typecheck (root tsconfig covers assistant/)
 npx -p typescript tsc --noEmit

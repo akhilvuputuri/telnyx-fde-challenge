@@ -1,26 +1,17 @@
-// Spec 14 tests (assistant side): the MCP server must carry the conversation
-// id in extra_meta (Telnyx sends no params._meta by itself), the
-// verify_caller LLM edges may fire only on the literal value inside the most
-// recent result, and chat-test scenario 9 must check conversation isolation.
+// Spec 14 tests (assistant side): the verify_caller LLM edges may fire only
+// on the literal value inside the most recent result, and chat-test
+// scenario 9 must check conversation isolation. (Spec 14's extra_meta keys
+// were renamed to hotline_* by spec 15 — that contract is tested in
+// spec15.test.ts — but the values are unchanged.)
 
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { mcpServerPayload } from "../config.ts";
 import { buildEdges } from "../workflow.ts";
 import { scenarios, extractConversation } from "../chat-test.ts";
 import type { Conversation, ScenarioOutcome } from "../chat-test.ts";
 
 type Message = Record<string, unknown>;
-
-test("the MCP server tells Telnyx to carry the ids in extra_meta", () => {
-  const payload = mcpServerPayload();
-  assert.deepEqual(payload.extra_meta, {
-    telnyx_conversation_id: "{{telnyx_conversation_id}}",
-    telnyx_call_control_id: "{{call_control_id}}",
-    telnyx_end_user_target: "{{telnyx_end_user_target}}",
-  });
-});
 
 test("verify_caller LLM edges fire only on the exact value of the most recent result", () => {
   const byId = new Map(buildEdges().map((e) => [e.id, e]));

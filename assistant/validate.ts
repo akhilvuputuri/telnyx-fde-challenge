@@ -16,6 +16,10 @@
 //   9. expression comparisons reference known variables only (assistant
 //      defaults or the reserved telnyx_ namespace), and mustache
 //      placeholders in node text do too
+//  10. extra_meta key names must not be reserved (progressToken or the
+//      telnyx_* prefix; the live API rejects saving them with a 400) and
+//      extra_meta must be set at all — the conversation id reaches the
+//      backend through it
 
 import { pathToFileURL } from "node:url";
 import {
@@ -26,7 +30,7 @@ import {
   type PromptNode,
   isKnownVariable,
 } from "./workflow.ts";
-import { HANGUP_TOOL_ID_PLACEHOLDER, SAFE_DEFAULT_VARIABLES } from "./config.ts";
+import { HANGUP_TOOL_ID_PLACEHOLDER, SAFE_DEFAULT_VARIABLES, mcpServerPayload } from "./config.ts";
 
 // Pull every {{placeholder}} out of a piece of node text.
 function placeholdersOf(text: string): string[] {
@@ -189,11 +193,40 @@ export function validateConversationFlow(flow: ConversationFlow): string[] {
   return errors;
 }
 
+// Spec 15: the live API rejects saving an MCP-server extra_meta key that is
+// reserved — the observed failure was
+// `400 extra_meta key 'telnyx_conversation_id' is reserved and cannot be set.
+// Reserved keys: telnyx_conversation_id, progressToken, and the telnyx_*
+// prefix.` Our keys are therefore hotline_*-named; this rule keeps it that
+// way. extra_meta must also exist, because on chat it is the only way the
+// conversation id reaches the backend.
+export function validateExtraMetaKeys(
+  extraMeta: Record<string, unknown> | undefined,
+): string[] {
+  if (extraMeta === undefined || Object.keys(extraMeta).length === 0) {
+    return [
+      "extra_meta must be set: the conversation id reaches the backend through it",
+    ];
+  }
+  const errors: string[] = [];
+  for (const key of Object.keys(extraMeta)) {
+    if (key === "progressToken" || key.startsWith("telnyx_")) {
+      errors.push(
+        `extra_meta key "${key}" is reserved (progressToken and the telnyx_* prefix) and cannot be set`,
+      );
+    }
+  }
+  return errors;
+}
+
 function main(): void {
   const flow = buildConversationFlow(HANGUP_TOOL_ID_PLACEHOLDER);
-  const errors = validateConversationFlow(flow);
-  if (errors.length > 0) {
-    for (const e of errors) console.error(`workflow invalid: ${e}`);
+  const problems = [
+    ...validateConversationFlow(flow),
+    ...validateExtraMetaKeys(mcpServerPayload().extra_meta),
+  ];
+  if (problems.length > 0) {
+    for (const p of problems) console.error(`workflow invalid: ${p}`);
     process.exit(1);
   }
   console.log(

@@ -228,21 +228,22 @@ export function buildNodes(hangupSharedToolId: string): FlowNode[] {
     speak(
       N.resched_off,
       "Rescheduling off",
-      "I'm sorry, rescheduling is temporarily unavailable. I'll pass you to a colleague who can help with that.",
+      "I'm sorry, rescheduling is temporarily unavailable. Please ring back during opening hours, 8am to 8pm, Monday to Saturday.",
     ),
     speak(
       N.locked,
       "Locked out",
-      "For security, this parcel is locked for the next fifteen minutes. A colleague can take a message for you now.",
+      "For security, this parcel is locked for the next fifteen minutes. Please call back after the lock expires.",
     ),
     prompt(
       N.escalate,
       "Escalate to a colleague",
-      "A human colleague will follow up with the caller. If you do not already have it, ask for a one-line summary of " +
+      "The caller needs help this conversation could not give. If you do not already have it, ask for a one-line summary of " +
         "the problem. Then call create_escalation_ticket with a short reason and that one-line summary. " +
         "When the tool confirms a ticket, tell the caller the ticket number, read digit by digit if it contains digits, " +
-        "and say a colleague will follow up. If the tool fails or says tickets are unavailable, say that honestly and never " +
-        "invent a ticket number. When the caller has nothing further, finish politely.",
+        "and only then say a colleague will follow up. If the tool fails or says tickets are unavailable, do not promise " +
+        "anything: say plainly that no ticket was made and ask the caller to ring back during opening hours, 8am to 8pm, " +
+        "Monday to Saturday. Never invent a ticket number. When the caller has nothing further, finish politely.",
     ),
     speak(N.goodbye, "Goodbye", "Thank you for calling Merlion Parcel. Goodbye."),
     toolStep(N.hangup, "End call", hangupSharedToolId),

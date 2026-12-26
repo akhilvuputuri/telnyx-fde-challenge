@@ -8,6 +8,12 @@
 // otherwise one chat conversation's verification would be recorded on a
 // CallSession literally named "{{telnyx_conversation_id}}", shared by all
 // callers, and a placeholder caller would touch a CallerProfile.
+//
+// Spec 15: the telnyx_* extra_meta names turned out to be reserved for the
+// platform (saving them fails live with a 400), so the assistant sets
+// hotline_*-named copies. The backend reads the usable telnyx_* value first,
+// else the usable hotline_* value, same checks for both, and logs which one
+// supplied the conversation id (conversation_id_source on mcp_request).
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -329,6 +335,150 @@ test("webhook: a placeholder end_user_target never reaches CallerProfile", async
     const line = capture.lines.filter((l) => l["event"] === "webhook").pop();
     assert.ok(line !== undefined);
     assert.equal(line["degraded"], false);
+  } finally {
+    capture.restore();
+  }
+});
+
+// ---- spec 15: telnyx_* first, else the hotline_* copy ----------------------
+
+const HOTLINE_CONVERSATION = testUuid("conversation-id-hotline");
+const OTHER_CONVERSATION = testUuid("conversation-id-other");
+
+test("the usable telnyx_* conversation id wins, else the usable hotline_* one; both placeholders refuse", async () => {
+  const cases: Array<{
+    name: string;
+    meta: Record<string, unknown>;
+    expectedId: string | null;
+    expectedSource: "telnyx" | "hotline" | null;
+    expectedReason: string;
+  }> = [
+    {
+      name: "hotline only",
+      meta: { hotline_conversation_id: HOTLINE_CONVERSATION },
+      expectedId: HOTLINE_CONVERSATION,
+      expectedSource: "hotline",
+      expectedReason: "not_verified", // the session exists but is unverified
+    },
+    {
+      name: "telnyx only",
+      meta: { telnyx_conversation_id: OTHER_CONVERSATION },
+      expectedId: OTHER_CONVERSATION,
+      expectedSource: "telnyx",
+      expectedReason: "not_verified",
+    },
+    {
+      name: "both usable, telnyx wins",
+      meta: {
+        telnyx_conversation_id: OTHER_CONVERSATION,
+        hotline_conversation_id: HOTLINE_CONVERSATION,
+      },
+      expectedId: OTHER_CONVERSATION,
+      expectedSource: "telnyx",
+      expectedReason: "not_verified",
+    },
+    {
+      name: "telnyx placeholder, hotline valid",
+      meta: {
+        telnyx_conversation_id: PLACEHOLDER_CONVERSATION,
+        hotline_conversation_id: HOTLINE_CONVERSATION,
+      },
+      expectedId: HOTLINE_CONVERSATION,
+      expectedSource: "hotline",
+      expectedReason: "not_verified",
+    },
+    {
+      name: "both placeholders",
+      meta: {
+        telnyx_conversation_id: PLACEHOLDER_CONVERSATION,
+        hotline_conversation_id: "{{unfilled_value}}",
+      },
+      expectedId: null,
+      expectedSource: null,
+      expectedReason: "no_conversation",
+    },
+  ];
+
+  for (const c of cases) {
+    const capture = captureLogs();
+    const deps = makeFakeDeps();
+    let sessionCalls = 0;
+    const realSession = deps.session;
+    deps.session = (conversationId: string) => {
+      sessionCalls += 1;
+      return realSession(conversationId);
+    };
+    try {
+      const res = await handleMcpPost(
+        toolsCallRequest({
+          name: "get_parcel_status",
+          arguments: { tracking_number: "MP1001" },
+          _meta: c.meta,
+        }),
+        deps,
+        { ok: true },
+        `req-spec15-${c.name.replace(/\W+/g, "-")}`,
+      );
+      const result = await toolResultOf(res);
+      assert.equal(result["reason"], c.expectedReason, `${c.name}: tool reason`);
+
+      const line = capture.lines.find(
+        (l) => l["event"] === "mcp_request" && l["rpc_method"] === "tools/call",
+      );
+      assert.ok(line !== undefined, `${c.name}: no mcp_request line`);
+      assert.equal(line["conversation_id"], c.expectedId, `${c.name}: conversation_id`);
+      assert.equal(
+        line["conversation_id_source"],
+        c.expectedSource,
+        `${c.name}: conversation_id_source`,
+      );
+      assert.equal(sessionCalls > 0, c.expectedId !== null, `${c.name}: session touched`);
+      if (c.expectedId === null) {
+        const missing = capture.lines.find((l) => l["event"] === "conversation_id_missing");
+        assert.ok(missing !== undefined, `${c.name}: conversation_id_missing was not logged`);
+      }
+    } finally {
+      capture.restore();
+    }
+  }
+});
+
+test("the caller and call-control ids also fall back to their hotline_* names", async () => {
+  const capture = captureLogs();
+  const deps = makeFakeDeps();
+  try {
+    const res = await handleMcpPost(
+      toolsCallRequest({
+        name: "verify_caller",
+        arguments: { tracking_number: "MP1001", postcode: "520123" },
+        _meta: {
+          hotline_conversation_id: HOTLINE_CONVERSATION,
+          telnyx_call_control_id: "{{call_control_id}}", // no value over chat
+          hotline_call_control_id: "cc-hotline-42",
+          telnyx_end_user_target: PLACEHOLDER_CALLER,
+          hotline_end_user_target: "+65 8888 0002",
+        },
+      }),
+      deps,
+      { ok: true },
+      "req-spec15-fallback",
+    );
+    const result = await toolResultOf(res);
+    assert.equal(result["ok"], true);
+    assert.equal(result["verified"], "yes");
+    // The placeholder telnyx_* caller did not win: the hotline_* value linked
+    // the parcel to the caller's digits.
+    assert.equal(result["linked_to_caller"], true);
+    const profile = deps.profileState("6588880002");
+    assert.ok(profile !== null, "the hotline_* caller was not recorded");
+    assert.equal(profile.last_verified_tracking, "MP1001");
+
+    const line = capture.lines.find(
+      (l) => l["event"] === "mcp_request" && l["rpc_method"] === "tools/call",
+    );
+    assert.ok(line !== undefined);
+    assert.equal(line["call_control_id"], "cc-hotline-42");
+    assert.equal(line["conversation_id_source"], "hotline");
   } finally {
     capture.restore();
   }

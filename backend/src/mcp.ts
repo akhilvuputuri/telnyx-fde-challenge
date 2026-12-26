@@ -13,7 +13,7 @@ import type { ListToolsResult } from "@modelcontextprotocol/sdk/types.js";
 import { callTool, listTools, TOOL_COUNT } from "./tools.ts";
 import type { ToolArgs, ToolContext } from "./tools.ts";
 import type { HotlineDeps } from "./deps.ts";
-import { usableValue, usableConversationId } from "./meta.ts";
+import { usableMetaPair, usableValue, usableConversationId } from "./meta.ts";
 import { logLine, errorMessage } from "./log.ts";
 
 const GENERIC_FAILURE_SAY =
@@ -134,14 +134,17 @@ interface RpcInfo {
   method: string | null;
   tool: string | null;
   conversationId: string | null;
+  // Which of the two _meta names supplied the conversation id.
+  conversationIdSource: "telnyx" | "hotline" | null;
   callControlId: string | null;
   endUserTarget: string | null;
 }
 
-// Every _meta value goes through the one helper in meta.ts (usableValue for
-// caller and call ids, usableConversationId — UUID check included — for the
-// conversation id), so an unfilled {{placeholder}} or a non-UUID id reads as
-// absent instead of naming an actor.
+// Every _meta value goes through the one reader in meta.ts, trying the
+// platform's telnyx_* name first and ours (hotline_* — the telnyx_* names
+// are reserved for the platform) second, exactly the same checks for both.
+// An unfilled {{placeholder}}, a non-UUID conversation id or any other
+// unusable value reads as absent instead of naming an actor.
 function extractRpcInfo(body: unknown): RpcInfo[] {
   const messages: unknown[] = Array.isArray(body) ? body : [body];
   return messages
@@ -161,12 +164,31 @@ function extractRpcInfo(body: unknown): RpcInfo[] {
         rawMeta !== null && typeof rawMeta === "object" && !Array.isArray(rawMeta)
           ? (rawMeta as Record<string, unknown>)
           : {};
+      const conversation = usableMetaPair(
+        meta,
+        "telnyx_conversation_id",
+        "hotline_conversation_id",
+        usableConversationId,
+      );
+      const callControl = usableMetaPair(
+        meta,
+        "telnyx_call_control_id",
+        "hotline_call_control_id",
+        usableValue,
+      );
+      const endUser = usableMetaPair(
+        meta,
+        "telnyx_end_user_target",
+        "hotline_end_user_target",
+        usableValue,
+      );
       return {
         method: typeof m["method"] === "string" ? (m["method"] as string) : null,
         tool,
-        conversationId: usableConversationId(meta["telnyx_conversation_id"]),
-        callControlId: usableValue(meta["telnyx_call_control_id"]),
-        endUserTarget: usableValue(meta["telnyx_end_user_target"]),
+        conversationId: conversation.value,
+        conversationIdSource: conversation.source,
+        callControlId: callControl.value,
+        endUserTarget: endUser.value,
       };
     });
 }
@@ -183,6 +205,7 @@ export async function handleMcpPost(
       request_id: requestId,
       conversation_id: null,
       call_control_id: null,
+      conversation_id_source: null,
       outcome: "rejected",
       reason: auth.reason,
       duration_ms: 0,
@@ -200,6 +223,7 @@ export async function handleMcpPost(
       request_id: requestId,
       conversation_id: null,
       call_control_id: null,
+      conversation_id_source: null,
       outcome: "bad_json",
       duration_ms: deps.now() - start,
     });
@@ -209,6 +233,7 @@ export async function handleMcpPost(
   const infos = extractRpcInfo(parsed);
   const first = infos[0] ?? null;
   const conversationId = first !== null ? first.conversationId : null;
+  const conversationIdSource = first !== null ? first.conversationIdSource : null;
   const callControlId = first !== null ? first.callControlId : null;
   const endUserTarget = first !== null ? first.endUserTarget : null;
   const ctx = newToolContext(deps, requestId, conversationId, callControlId, endUserTarget);
@@ -242,6 +267,7 @@ export async function handleMcpPost(
       request_id: requestId,
       conversation_id: conversationId,
       call_control_id: callControlId,
+      conversation_id_source: conversationIdSource,
       outcome: "error",
       duration_ms: deps.now() - start,
       error: errorMessage(err),
@@ -266,6 +292,7 @@ export async function handleMcpPost(
       tool: info.tool,
       conversation_id: info.conversationId,
       call_control_id: info.callControlId,
+      conversation_id_source: info.conversationIdSource,
       status: response.status,
       outcome: response.ok ? "ok" : `http_${response.status}`,
       duration_ms: deps.now() - start,

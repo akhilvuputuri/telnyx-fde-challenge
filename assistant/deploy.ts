@@ -31,7 +31,7 @@ import {
   hangupToolPayload,
   mcpServerPayload,
 } from "./config.ts";
-import { validateConversationFlow } from "./validate.ts";
+import { validateConversationFlow, validateExtraMetaKeys } from "./validate.ts";
 import { buildConversationFlow } from "./workflow.ts";
 
 const API_BASE = "https://api.telnyx.com/v2";
@@ -386,9 +386,14 @@ async function main(): Promise<void> {
   const dryRun = process.argv.slice(2).includes("--dry-run");
 
   // 0. Offline validation of the exact graph that will be shipped, dry run
-  //    included: the placeholder tool id does not affect any rule.
+  //    included: the placeholder tool id does not affect any rule. The
+  //    extra_meta keys are also checked here: the live API rejects reserved
+  //    names with a 400, so a deploy must never try to ship one.
   const flow = buildConversationFlow(HANGUP_TOOL_ID);
-  const problems = validateConversationFlow(flow);
+  const problems = [
+    ...validateConversationFlow(flow),
+    ...validateExtraMetaKeys(mcpServerPayload().extra_meta),
+  ];
   if (problems.length > 0) {
     for (const p of problems) logValidationError(p);
     process.exit(1);

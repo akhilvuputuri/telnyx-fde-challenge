@@ -241,6 +241,24 @@ Probe line (from `telnyx-edge logs` on the spike, trimmed):
   "five two nine double seven six" → `529776`), strictly: an unknown word
   gives null, never a partial number.
 
+**Spec 15 correction — the reserved names.** Saving spec 14's config to the
+live API failed with
+
+```
+400 extra_meta key 'telnyx_conversation_id' is reserved and cannot be set.
+Reserved keys: telnyx_conversation_id, progressToken, and the telnyx_* prefix.
+```
+
+so the telnyx_* key names cannot be set by us at all; the platform sets
+`telnyx_conversation_id` itself on voice (on chat it does not — measured,
+all chat traffic arrived with no telnyx_conversation_id). Fix: the assistant's
+`extra_meta` keys are now `hotline_conversation_id`,
+`hotline_call_control_id` and `hotline_end_user_target` (values unchanged;
+`assistant/validate.ts` rejects progressToken / telnyx_* keys so a deploy can
+never hit the 400 again), and the backend reads the usable `telnyx_*` value
+first, else the usable `hotline_*` value — same checks for both — logging
+`conversation_id_source` (`telnyx`, `hotline` or null) on `mcp_request`.
+
 ## Other observations / caveats
 
 - `FlagsService` background refresh fires after the response is produced; the

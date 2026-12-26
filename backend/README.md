@@ -53,18 +53,27 @@ word gives `null`, never a partial number.
 6. `create_escalation_ticket(reason, summary)` — one ticket per
    conversation; repeating returns the same id.
 
-Tools 2-5 check server-side (via the `CallSession` actor keyed by
-`params._meta.telnyx_conversation_id`) that this conversation verified this
+Tools 2-5 check server-side (via the `CallSession` actor keyed by the
+conversation id in `params._meta`) that this conversation verified this
 parcel; otherwise `reason: "not_verified"` (or `no_conversation` when the
 request carries no usable conversation id). Where that id comes from matters:
-Telnyx itself sends **no** `params._meta` — the assistant's MCP-server
-`extra_meta` setting is what copies `{{telnyx_conversation_id}}` (a UUID)
-into every tool call, and a variable with no value arrives as its literal
-text (e.g. `"{{telnyx_end_user_target}}"` over chat). Every `_meta` value and
-every webhook payload field is therefore read through one helper
-(`src/meta.ts`): a non-string, an empty string or anything containing
-`{{`/`}}` is unusable, and the conversation id must also be a UUID
-(`call_control_id` has no UUID rule). An unusable conversation id answers
+Telnyx itself sends **no** `params._meta` on chat — the assistant's MCP-server
+`extra_meta` setting is what puts it there. That setting cannot use the
+obvious key names: the API saves them with
+`400 ... Reserved keys: telnyx_conversation_id, progressToken, and the
+telnyx_* prefix`, so the assistant sets `hotline_conversation_id`,
+`hotline_call_control_id` and `hotline_end_user_target` (values
+`{{telnyx_conversation_id}}`, `{{call_control_id}}`,
+`{{telnyx_end_user_target}}`); on voice the platform additionally sets
+`telnyx_conversation_id` itself, on chat it does not. A variable with no
+value arrives as its literal text (e.g. `"{{telnyx_end_user_target}}"` over
+chat). Every `_meta` value and every webhook payload field is therefore read
+through one helper (`src/meta.ts`): a non-string, an empty string or anything
+containing `{{`/`}}` is unusable, the conversation id must also be a UUID
+(`call_control_id` has no UUID rule), and each of the three ids prefers the
+usable `telnyx_*` value, else the usable `hotline_*` value (`mcp_request`
+lines log which one supplied the conversation id as `conversation_id_source`
+— `telnyx`, `hotline` or null). An unusable conversation id answers
 `no_conversation` and never touches a `CallSession`; a placeholder caller
 never reaches `CallerProfile`. Tools 4-5 refuse when the
 `reschedule_enabled` flag is off. State placement: parcels/slots/calls in
@@ -85,7 +94,8 @@ src/webhook.ts         dynamic-variables handler (budgeted, degrade-safe)
 src/mcp.ts             MCP transport + per-request logging
 src/meta.ts            one reader for every _meta / webhook field: rejects
                        non-strings, empty strings and unfilled {{placeholders}};
-                       conversation ids must be UUIDs
+                       conversation ids must be UUIDs; the usable telnyx_* value
+                       wins over the hotline_* one
 src/tools.ts           the six tools, session gating, input normalisation
 src/auth.ts            bearer + Ed25519 webhook signature checks (fail closed)
 src/flags.ts           KV flags with 60 s in-memory cache

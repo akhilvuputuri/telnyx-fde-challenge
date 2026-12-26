@@ -30,3 +30,27 @@ export function usableConversationId(value: unknown): string | null {
   const candidate = usableValue(value);
   return candidate !== null && UUID_PATTERN.test(candidate) ? candidate : null;
 }
+
+// Read one value through its two possible names: the platform's telnyx_* key
+// first, else our own hotline_* key. Our extra_meta keys must be hotline_*-
+// named — saving reserved ones fails live with
+// `400 extra_meta key '...' is reserved` (progressToken and the whole
+// telnyx_* prefix are reserved). The platform may set telnyx_conversation_id
+// itself on voice (not yet measured; on chat it does not). Both names get the
+// same `check` (usableValue, or usableConversationId for conversation ids).
+export function usableMetaPair(
+  meta: Record<string, unknown>,
+  telnyxKey: string,
+  hotlineKey: string,
+  check: (value: unknown) => string | null,
+): { value: string | null; source: "telnyx" | "hotline" | null } {
+  const fromTelnyx = check(meta[telnyxKey]);
+  if (fromTelnyx !== null) {
+    return { value: fromTelnyx, source: "telnyx" };
+  }
+  const fromHotline = check(meta[hotlineKey]);
+  if (fromHotline !== null) {
+    return { value: fromHotline, source: "hotline" };
+  }
+  return { value: null, source: null };
+}
