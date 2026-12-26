@@ -1,0 +1,362 @@
+# Merlion Parcel voice hotline
+
+A voice AI assistant for a fictional Singapore courier, "Merlion Parcel": a caller
+rings up, verifies who they are with a tracking number and postcode, hears where the
+parcel is, and can move the delivery window. It is built on Telnyx Edge Compute
+(Functions, KV, Stateful Actors) and a custom MCP server, and a second, independent
+function watches the hotline from the outside and tells us within a minute when it
+is broken.
+
+Everything here was written to a spec. `specs/` holds the specs in the order they
+were implemented; `backend/FINDINGS.md` records what was actually run, with output
+pasted in, plus what did not work. This README describes the code as it is, and
+says plainly where something is unproven.
+
+- [`docs/architecture.md`](docs/architecture.md) — component, call-sequence and workflow diagrams.
+- [`docs/debugging-story.md`](docs/debugging-story.md) — the main bug (the missing conversation id) and the smaller ones.
+- [`docs/demo-script.md`](docs/demo-script.md) — an 8-10 minute demo with exact phrases, plus a walkthrough outline.
+
+## Try it
+
+Live right now (checked for this README):
+
+| Surface | URL |
+|---|---|
+| Hotline backend | `https://parcel-hotline-a8fbb8bc-9.telnyxcompute.com` — [`/health/deep`](https://parcel-hotline-a8fbb8bc-9.telnyxcompute.com/health/deep), [`/metrics.json`](https://parcel-hotline-a8fbb8bc-9.telnyxcompute.com/metrics.json) |
+| Watchdog status page | `https://parcel-watchdog-eebcedfb-3.telnyxcompute.com` — [`/status.json`](https://parcel-watchdog-eebcedfb-3.telnyxcompute.com/status.json) |
+| Phone number | `TO BE ADDED` |
+
+```bash
+curl -sS https://parcel-hotline-a8fbb8bc-9.telnyxcompute.com/health/deep
+# {"ok":true,"checks":{"kv":{"ok":true,"ms":1011},"actor":{"ok":true,"ms":18},"mcp_tools_list":{"ok":true,"ms":3}}}
+
+curl -sS https://parcel-watchdog-eebcedfb-3.telnyxcompute.com/status.json | head -c 200
+# {"overall":"up","armed":true,"stale":false, ...}
+```
+
+The assistant is deployed as `merlion-parcel-hotline` (chat-based). The seeded parcels are fictional — anyone can try these:
+
+| Tracking | Postcode | State |
+|---|---|---|
+| MP1001 | 520123 | in transit, east |
+| MP1002 | 529776 | processing, west |
+| MP1003 | 820145 | delayed, central (good for a rescheduling demo) |
+| MP1004 | 350089 | out for delivery — cannot be rescheduled |
+| MP1005 | 640771 | delivered — cannot be rescheduled |
+| MP1006 | 320110 | in transit, central |
+
+The phone path has **not** been tested end to end (see [known limits](#known-limits)).
+What has been tested against the live assistant is chat: 11 scripted scenarios pass
+(`assistant/chat-test.ts`), covering tracking, rescheduling run twice, a wrong
+postcode then a correct one, no-postcode probing, FAQ-only, a human hand-off ticket,
+a not-reschedulable parcel, prompt injection ("ignore your rules"), and
+cross-conversation isolation. Spoken number forms ("em pee one double 0 two") are
+unit-tested in the backend, not yet over a phone line.
+
+## Architecture
+
+Three deployments. The assistant runs on the Telnyx assistant platform; the hotline
+backend and the watchdog are separate Telnyx Edge Compute functions, so the watchdog
+shares no deployment with what it watches.
+
+```mermaid
+flowchart LR
+  caller["Caller on a phone"]
+
+  subgraph telnyx["Telnyx assistant platform"]
+    assistant["assistant merlion-parcel-hotline<br>GLM-5.3-Flash, conversation flow<br>12 nodes / 35 edges, all as code"]
+  end
+
+  subgraph hotline["Edge Compute function parcel-hotline"]
+    wh["POST /webhook/variables<br>Ed25519 signature, fail closed"]
+    mcp["POST /mcp<br>Streamable HTTP MCP<br>bearer MCP_TOKEN"]
+    deep["GET /health/deep<br>GET /metrics.json"]
+    actors["Stateful Actors<br>Parcel, DeliverySlot, CallerProfile<br>CallSession, Metrics"]
+    kv["KV namespace parcel-hotline-kv<br>key flags/v1"]
+  end
+
+  subgraph watch["Edge Compute function parcel-watchdog"]
+    watchactor["Watch actor<br>alarm every 20 s, 4 checks"]
+    page["GET / status page<br>GET /status.json"]
+  end
+
+  operator["Operator"]
+
+  caller -->|dials| assistant
+  assistant -->|"signed dynamic-variables request (3 s timeout)"| wh
+  assistant -->|"MCP tools/call, conversation id in _meta"| mcp
+  wh --> actors
+  wh --> kv
+  mcp --> actors
+  actors --> kv
+  watchactor -->|"health/deep + metrics.json, no-token POSTs"| hotline
+  operator --> deep
+  operator --> page
+```
+
+The conversation itself is a graph defined in code
+([`assistant/workflow.ts`](assistant/workflow.ts)): 12 nodes (speak / prompt / one
+terminal tool node) and 35 edges (expression, LLM-condition, or default).
+[`assistant/validate.ts`](assistant/validate.ts) checks the graph offline before every
+deploy. Full diagrams, including the workflow: [`docs/architecture.md`](docs/architecture.md).
+
+### One call, step by step
+
+What `assistant/workflow.ts`, the webhook and the tools actually do on a call with
+one parcel (the phone path is not yet tested end to end; each step is tested
+separately, as noted):
+
+1. The caller dials the hotline number (`TO BE ADDED`) and is connected to the
+   assistant. The `notice` speak node plays first: a welcome, the recording notice,
+   and that this is a demonstration service with made-up parcels.
+2. Telnyx calls the dynamic-variables webhook: a `POST /webhook/variables` signed
+   with the platform's Ed25519 key. The backend verifies the signature over
+   `` `${timestamp}|${rawBody}` `` (rejects anything older than 5 minutes), reads the
+   caller profile actor by phone digits and the feature flags, and answers within a
+   budget with `{"dynamic_variables":{...}}`: `caller_known`, `first_name`,
+   `call_count`, `open_tracking_number`, `verified` (always `"no"`), and the two
+   flags. If a dependency is slow or failing it still answers 200 with safe
+   defaults and logs `degraded: true`. The caller id is used for the greeting only.
+3. `notice` advances on its default edge to `intent`. The model greets the caller
+   by first name if `caller_known` was `"yes"`, and asks what they need. LLM edges
+   route the turn: a general question to `faq`, a parcel enquiry to `verify`,
+   "I want a human" to `escalate`.
+4. `verify` collects the tracking number and the postcode, one at a time, reading
+   each back digit by digit, and calls the MCP tool `verify_caller`. The tool call
+   carries a bearer token and the conversation id (see
+   [security](#security) for where that id comes from). Spoken input is normalised
+   ("em pee one double 0 three" → `MP1003`); unknown word → refusal, never a partial
+   number. An unknown parcel and a wrong postcode return the identical reply, so the
+   caller learns they were wrong, not which.
+5. The `Parcel` actor for that tracking number counts failures: 5 failed
+   verifications lock the parcel for 15 minutes — the same for unknown numbers, so
+   postcode brute force is rate-limited without leaking which parcels exist. A
+   success writes this parcel into the `CallSession` actor for this conversation.
+6. On voice, `store_fields_as_variables` writes the tool's `verified` field into
+   the flow variable `verified`, so the expression edge `verified == "yes"` fires
+   deterministically into `service` (chat has no stored variables and takes the LLM
+   edges instead). A `"locked"` result takes the `locked` speak node.
+7. `service` calls `get_parcel_status` for the verified parcel and reports the
+   result, including the booked window if there is one. Backend-side, the tool has
+   re-checked that this conversation verified this parcel — the assistant is never
+   trusted for that.
+8. The caller asks to move the delivery. `list_delivery_slots` offers at most 3
+   future windows with places left (next 5 days except Sundays, Asia/Singapore,
+   9am-1pm and 2pm-6pm, capacity 3 per region), never a window that already
+   started and never the window the parcel is already booked in. The caller picks
+   one; `hold_slot` holds the place for 3 minutes (a `DeliverySlot` alarm releases
+   expired holds, and reads ignore them too); after an explicit yes,
+   `confirm_reschedule` turns the hold into a booking, moves the parcel and frees
+   the old slot. Repeating the confirm never takes a second place.
+9. Ask about a *different* parcel and the graph routes to `verify_other`, which
+   never carries the first parcel's verification over: `verified` is per
+   conversation, so a second parcel needs its own `verify_caller`.
+10. When the caller is done, `goodbye` speaks and its default edge runs the shared
+    hangup tool. Every node has an expression edge to `escalate` at
+    `telnyx_conversation_duration_secs >= 600` (the call is cut at 900 s), so an
+    open request is not cut off mid-conversation. The `escalate` node files a ticket
+    with `create_escalation_ticket` (one per conversation) and only promises a
+    follow-up when the tool returned a ticket number.
+
+## Where state lives, and why
+
+KV on this platform reads in about 1 s (measured in
+[`backend/FINDINGS.md`](backend/FINDINGS.md) and in [`spikes/FINDINGS-02.md`](spikes/FINDINGS-02.md)),
+and has no transactions. Actors give a warm round trip of 11-12 ms (fresh placement
+~685 ms) and serialise calls per instance, so every read-modify-write is atomic by
+construction.
+
+| State | Where | Why |
+|---|---|---|
+| Feature flags (`flags/v1`) | KV, cached in memory 60 s | Read on every webhook and tool call, written rarely; a slightly stale read is safe on the greeting path, while the tool path is fail-closed: if nothing trustworthy can be read, the tool refuses rather than silently enabling a feature |
+| Parcel: status, booked slot, failed verification count, lock | `Parcel` actor, one per tracking number | Must not be lost; the failure count that drives the 5-strike lock is a read-modify-write |
+| Slot capacity and 3-minute holds | `DeliverySlot` actor, one per slot id | Two callers must not take the last place; serialised per-instance dispatch guarantees one winner, and an alarm purges expired holds |
+| Caller profile: call count, last verified parcel and name | `CallerProfile` actor, one per phone digit string | Counters and the greeting; the *only* thing caller id is ever used for |
+| This conversation: verified parcel, ticket id | `CallSession` actor, one per conversation id | Server-side verification: every data tool re-checks it, so a caller (or the model) cannot talk their way in |
+| Metrics: per-minute buckets, last 60 minutes | `Metrics` actor, single instance `global` | Count, errors, refused, latency histogram per `kind:name`; served by `/metrics.json` |
+
+KV's job here is exactly the one thing it is good at: values that are read often,
+written rarely, and do not need a transaction. Everything that must not be lost or
+double-booked lives in an actor.
+
+## Security
+
+- **Server-side verification per conversation.** `verify_caller` is the only thing
+  that unlocks parcel data, and it writes the parcel into the `CallSession` actor
+  for that conversation id. Tools 2-5 independently re-check that session; otherwise
+  they answer `not_verified` (`ok:false`, never a protocol error). The model is
+  never trusted for authorisation.
+- **Signed webhook.** `POST /webhook/variables` requires Telnyx's Ed25519 signature
+  over `` `${timestamp}|${rawBody}` `` with a ±5-minute replay window. Wrong or
+  missing signature → 401; if `TELNYX_PUBLIC_KEY` is not configured → 503, failing
+  closed (the same for an unconfigured `MCP_TOKEN`).
+- **Bearer token.** `POST /mcp` requires `Authorization: Bearer <MCP_TOKEN>`,
+  compared in constant time.
+- **Caller id never authorises.** The webhook uses the caller's phone only to look
+  up the greeting variables, and always returns `verified: "no"`. Spoofing a known
+  customer's number gets you their first name, nothing else. Every parcel action
+  still needs a fresh verification in that conversation.
+- **Placeholder ids rejected.** The conversation id keys the `CallSession` actor.
+  An unfilled `{{variable}}` arrives as its literal text, and ids are therefore
+  read through one helper: a non-string, empty string, anything containing `{{`
+  or `}}`, or a non-UUID is unusable → `no_conversation`, and the request never
+  touches a `CallSession`. Without this every chat caller would share one session
+  named `"{{telnyx_conversation_id}}"`, and one verification would unlock parcels
+  for everyone (this exact failure class is the story in
+  [`docs/debugging-story.md`](docs/debugging-story.md)).
+- **Rate limits without oracle.** Unknown parcel and wrong postcode are
+  indistinguishable in both text and timing, and a 5th failure locks the parcel
+  for 15 minutes — known or unknown. Chat-tested, unit-tested, and the live
+  refusal paths were curled.
+- **Logs and metrics leak nothing.** One JSON line per event, no postcodes, no
+  tokens, no signatures, phones masked to the last 4 digits (asserted by tests).
+  `/metrics.json` serves aggregates only — names and counts, never a phone,
+  tracking number or id.
+
+## Observability
+
+- **Logs**: one JSON object per line on stdout (`ts`, `level`, `event`,
+  `request_id`, `duration_ms`, plus per-event fields); fetched with
+  `telnyx-edge logs parcel-hotline --json`. Every `mcp_request` and `tool_call`
+  line carries `conversation_id` and `call_control_id` (null when absent) and every
+  webhook line carries one of them as `trace_id`, so the logs of one call join up.
+  An authenticated `tools/call` with no usable conversation id logs
+  `conversation_id_missing` at level error.
+- **`GET /health/deep`**: live check of a KV read, an actor round trip and an
+  in-process MCP `tools/list` (each under a 3 s timeout), with per-dependency
+  latency in the response.
+- **`GET /metrics.json`**: no auth, `Cache-Control: no-store`. The `Metrics` actor
+  keeps per-minute buckets for 60 minutes; the last 5 and 60 minutes per
+  `kind:name` (`webhook:variables`, `mcp:<tool>`, `mcp:unauthorized`, `dep:kv`,
+  `dep:actor`), each with `count`, `errors`, `refused`, `p50`, `p95`. Errors are
+  exceptions, 5xx surfaces, `no_conversation`, `internal_error`, degraded webhooks
+  and failed dependency calls; business refusals (`not_verified`,
+  `not_reschedulable`, wrong postcode, lockouts) count as `refused`, not errors.
+  Recording is one fire-and-forget actor call per request, always after the
+  response is ready, so it can never delay or fail a request.
+- **Watchdog status page** (`https://parcel-watchdog-eebcedfb-3.telnyxcompute.com`):
+  human-readable, refreshes every 10 s; `/status.json` is the machine form — any
+  outside uptime service can watch the watchdog with a plain HTTP check.
+
+## How would we know within a minute it is broken?
+
+The watchdog (`watchdog/`) is a separate Edge Compute function whose `Watch` actor
+re-arms an alarm every **20 s**; each tick runs four checks in parallel with an 8 s
+budget each: deep health, that `POST /mcp` *without* a token is 401 (a 200 means the
+door is open), that an unsigned webhook POST is 401 (not 503), and that
+`/metrics.json` shows no name with ≥ 3 errors and a ≥ 20% error rate — errors over
+non-refused requests — in the last 5 minutes. A check goes `down` after **two
+failures in a row** — worst case 20 + 8 + 20 ≈ 48 s to a confirmed down state — and
+`up` again after two passes.
+
+This is not just theory. **On a drill on 26 Dec 2026 we replayed the
+missing-conversation-id failure** (the main bug in
+[`docs/debugging-story.md`](docs/debugging-story.md)): four authenticated
+`tools/call`s for `get_parcel_status` carrying no conversation id, which the backend
+counts as errors. The watchdog's `errors` check went down **35 s** after the broken
+calls started, with the breached tool named in the incident reason
+(`error_rate:mcp:get_parcel_status`), and the incident is still visible in
+[`/status.json`](https://parcel-watchdog-eebcedfb-3.telnyxcompute.com/status.json).
+
+If the phone rings but something feels wrong, look here first, in this order:
+
+1. **The watchdog status page** — `https://parcel-watchdog-eebcedfb-3.telnyxcompute.com`.
+   The overall state, each check's state, last latency, and incidents.
+2. **`GET /metrics.json`** on the hotline — which `kind:name` is erroring or
+   refused, and the p50/p95 latency of each surface.
+3. **`GET /health/deep`** on the hotline — which specific dependency (KV, actor,
+   tool layer) is failing, with its latency.
+4. **`telnyx-edge logs parcel-hotline --json`** — the request, webhook, mcp_request
+   and tool_call lines for the affected conversation or call control id.
+
+**No alert destination is configured yet** — `ALERT_URL` is unset on the watchdog,
+so an alert only logs (`alert` at level error with `alert_sent:false`) and records
+the incident; nobody is paged. Nothing pushes it to a phone or inbox.
+
+What the watchdog cannot see: the model behaving badly (wrong answers, rambling,
+mis-recording) while all four checks stay green, anything wrong in phone routing or
+call control (a call can fail for every caller while every check passes),
+degradation slower than the 8 s budget, and single failed requests — one blip is
+ignored by design. It also cannot watch itself; `stale: true` on `/status.json`
+(over 60 s since the last tick) is how an outside uptime service catches a dead
+watchdog, which is why `/status.json` answers 503 when down or stale.
+
+## Setup from a clean machine
+
+Prerequisites: Node 22, npm and jq; the `telnyx-edge` CLI, authenticated against
+your Telnyx account; `TELNYX_API_KEY` in the environment, plus a generated bearer
+token value for the MCP server. (The backend and watchdog run on the platform after
+an esbuild bundle; local `npm install` is for the MCP SDK, tests and type checks.)
+
+```bash
+# 0. The three projects are already identified in their telnyx.toml files;
+#    on a fresh account a couple of identifiers will change (KV namespace id,
+#    func ids). KV namespace first, id goes into backend/telnyx.toml:
+telnyx-edge storage kv create --name parcel-hotline-kv
+
+# 1. Secrets (org-scoped; re-ship after changing them)
+telnyx-edge secrets add MCP_TOKEN "<bearer token you generated>"
+telnyx-edge secrets add TELNYX_PUBLIC_KEY "$(curl -s -H "Authorization: Bearer $TELNYX_API_KEY" \
+  https://api.telnyx.com/v2/public_key | jq -r .data.public)"
+
+# 2. Hotline backend: typecheck, 114 unit tests, ship (ship takes 1-3 minutes and
+#    must outlive a short command timeout; killing it does not abort the deploy)
+cd backend && npm install && npx tsc --noEmit && npm test && telnyx-edge ship && cd ..
+
+# 3. Watchdog: 62 unit tests + typecheck, ship, arm it
+cd watchdog && npm install && npm test && npm run typecheck && telnyx-edge ship && cd ..
+curl "https://<your-watchdog-url>/start"          # idempotent; arms the 20 s alarm
+
+# 4. Assistant: validates the graph offline, then deploys idempotently
+#    (secret -> MCP server -> hangup tool -> assistant), never duplicates
+export TELNYX_API_KEY=... MCP_TOKEN=...
+node --experimental-strip-types assistant/validate.ts
+node --experimental-strip-types assistant/deploy.ts --dry-run
+node --experimental-strip-types assistant/deploy.ts
+
+# 5. Buy a phone number in the Telnyx portal and point it at the assistant
+#    (not automated by this repo), then call it.
+
+# 6. Verify: the deep health endpoint, watchdog status, and the live chat suite
+curl -sS https://<your-hotline-url>/health/deep
+curl -sS https://<your-watchdog-url>/status.json
+node --experimental-strip-types assistant/chat-test.ts    # needs TELNYX_API_KEY
+```
+
+Per-project details: [`backend/README.md`](backend/README.md),
+[`assistant/README.md`](assistant/README.md), [`watchdog/README.md`](watchdog/README.md).
+
+## How it was built
+
+Stated plainly: the application code was written by Telnyx-hosted GLM-5.3 through
+OpenCode, from the files in [`specs/`](specs/). The specs, the reviews, the live
+testing and small corrections were done with Claude Code directed by the candidate.
+Every spec ends by naming what was verified
+and what was not; [`backend/FINDINGS.md`](backend/FINDINGS.md) and
+[`spikes/FINDINGS-0*.md`](spikes/) record the measured platform behaviour those
+decisions rest on.
+
+## Known limits
+
+- **The parcels are fictional.** Six hardcoded seeds (`backend/src/seed.ts`); the
+  service says so in its opening notice.
+- **The phone path is not yet tested.** There is no number yet (`TO BE ADDED`); the
+  account is a Trial account, which restricts inbound callers. Voice behaviour
+  that the chat tests cannot cover — stored-variable routing, `call_control_id`,
+  whether the platform sets `telnyx_conversation_id` itself on voice — is
+  designed for but unmeasured.
+- **Stored-variable routing only works on voice**, so chat conversations route via
+  the LLM edges, which are less deterministic than the expression edges by nature.
+- **No alert destination is configured** on the watchdog (see above), and the
+  watchdog cannot see the model's behaviour or phone routing, only the HTTP
+  surfaces.
+- **The metrics flush and the flags background refresh are best-effort**: both run
+  after the response is ready, and the platform may freeze the container first, so
+  an individual flush can be lost (the next one lands). `/metrics.json` is
+  therefore near-real-time, not exact.
+- **Flags are deliberately a bit stale on the greeting path.** KV reads take ~1 s
+  here, so the webhook serves a cache that is 60 s to 10 min old immediately
+  (recording `stale_ms`) and refreshes in the background, rather than waiting. A
+  switched-off feature still takes effect where it is enforced: the tool path is
+  fail-closed and must read within 60 s or refuse — never silently enabling
+  a feature that was switched off.

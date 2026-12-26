@@ -31,7 +31,8 @@ async function verifyMP1002(
 
 test("1a. hold_slot waits out a slow cold KV read instead of running on defaults", async () => {
   const capture = captureLogs();
-  // KV answers after 800 ms — past the old 700 ms budget, well inside 3 s.
+  // KV answers after 800 ms — slower than the pre-spec-19 700 ms webhook
+  // budget, well inside the tool path's 3 s.
   const deps = makeFakeDeps({
     now: () => NOW,
     kvReadMs: 800,

@@ -1,13 +1,14 @@
 // The assistant's dynamic-variables webhook (POST /webhook/variables).
 //
 // Verified fail-closed with Telnyx's Ed25519 signature over
-// `${timestamp}|${rawBody}`. Answers within a 1.2 s budget no matter what
-// the dependencies do: the greeting identity comes from the CallerProfile
-// actor (which only ever records parcels this phone verified on a call —
-// caller ID is spoofable, so it is used for the greeting only, never for
-// authorisation), the call counter from the same actor, and the flags from
-// the KV cache. If a dependency is slow or fails, we still return 200 with
-// safe defaults and log `degraded: true` with the reason.
+// `${timestamp}|${rawBody}`. Answers within a 2.4 s budget — inside the
+// assistant's 3 s webhook timeout — no matter what the dependencies do:
+// the greeting identity comes from the CallerProfile actor (which only
+// ever records parcels this phone verified on a call — caller ID is
+// spoofable, so it is used for the greeting only, never for
+// authorisation), the call counter from the same actor, and the flags
+// from the KV cache. If a dependency is slow or fails, we still return
+// 200 with safe defaults and log `degraded: true` with the reason.
 
 import { verifyWebhookSignature } from "./auth.ts";
 import { digitsOnly, maskPhone, withTimeout } from "./util.ts";
@@ -15,10 +16,10 @@ import { usableValue, usableConversationId } from "./meta.ts";
 import { logLine, errorMessage } from "./log.ts";
 import type { HotlineDeps } from "./deps.ts";
 import { MetricsRecorder } from "./metrics.ts";
-import { DEFAULT_FLAGS } from "./flags.ts";
+import { DEFAULT_FLAGS, FLAGS_BUDGET_MS } from "./flags.ts";
 import type { Flags } from "./flags.ts";
 
-const WEBHOOK_BUDGET_MS = 1_200;
+export const WEBHOOK_BUDGET_MS = 2_400;
 
 export interface WebhookCallbackConfig {
   requestId: string;
@@ -143,7 +144,7 @@ export async function handleVariablesWebhook(
 
   const flagsStart = now();
   const flagsRace = withTimeout(
-    Promise.resolve(cfg.deps.flags.get(Math.min(700, remaining))),
+    Promise.resolve(cfg.deps.flags.get(Math.min(FLAGS_BUDGET_MS, remaining))),
     Math.max(remaining, 1),
   );
 
@@ -176,6 +177,9 @@ export async function handleVariablesWebhook(
         duration_ms: ms,
         kv_ms: ms,
         degraded: r.ok ? null : r.error ?? "timeout",
+        // How stale the served value was (null unless answered from a
+        // 60 s-10 min old cache without waiting for KV).
+        stale_ms: r.ok ? r.value.stale_ms : null,
       });
       return r;
     }),

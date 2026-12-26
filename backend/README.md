@@ -13,7 +13,7 @@ live at <https://parcel-hotline-a8fbb8bc-9.telnyxcompute.com>.
 | `/health` | GET | 200, touches nothing. |
 | `/health/deep` | GET | Checks a KV read, a `Parcel` actor round trip and an in-process MCP `tools/list`, each under a 3 s timeout. Answers `{ok, checks:{kv:{ok,ms}, actor:{ok,ms}, mcp_tools_list:{ok,ms}}}`, 200 when all pass, 503 otherwise. |
 | `/metrics.json` | GET (others 405) | Live call metrics from the `Metrics` actor (single instance named `global`): the last 5 and 60 minutes per name (`webhook:variables`, `mcp:<tool>`, `mcp:unauthorized`, `dep:kv`, `dep:actor`), each with `count`, `errors`, `refused`, `p50`, `p95`. Aggregates only — no phone numbers, tracking numbers or ids. No auth; `Cache-Control: no-store`; 503 when the actor is unreachable. |
-| `/webhook/variables` | POST (others 405) | The assistant's dynamic-variables webhook. Verifies Telnyx's Ed25519 signature over `` `${timestamp}|${rawBody}` `` (headers `telnyx-signature-ed25519`, `telnyx-timestamp`, key in `TELNYX_PUBLIC_KEY`), rejects timestamps older than 5 minutes, and answers within a 1.2 s budget: on slow/failing dependencies it still returns 200 with safe defaults and logs `degraded: true` + reason. Response is `{"dynamic_variables": {...}}` with string values: `caller_known`, `first_name`, `call_count`, `open_tracking_number`, `verified` (always `"no"`), `reschedule_enabled`, `escalation_enabled`. Caller ID is used for the greeting only. |
+| `/webhook/variables` | POST (others 405) | The assistant's dynamic-variables webhook. Verifies Telnyx's Ed25519 signature over `` `${timestamp}|${rawBody}` `` (headers `telnyx-signature-ed25519`, `telnyx-timestamp`, key in `TELNYX_PUBLIC_KEY`), rejects timestamps older than 5 minutes, and answers within a 2.4 s budget (the assistant's webhook timeout is 3 s): on slow/failing dependencies it still returns 200 with safe defaults and logs `degraded: true` + reason. Response is `{"dynamic_variables": {...}}` with string values: `caller_known`, `first_name`, `call_count`, `open_tracking_number`, `verified` (always `"no"`), `reschedule_enabled`, `escalation_enabled`. Caller ID is used for the greeting only. |
 | `/mcp` | POST (others 405) | Stateless Streamable HTTP MCP, JSON responses (`webStandardStreamableHttp` transport, no session). Requires `Authorization: Bearer <MCP_TOKEN>`, compared in constant time. |
 
 ## Secrets to set
@@ -84,10 +84,14 @@ never reaches `CallerProfile`. Tools 4-5 refuse when the
 `reschedule_enabled` flag is off. State placement: parcels/slots/calls in
 per-entity actors (serialised read-modify-write, so the last slot place cannot
 be double-taken), caller counters in a `CallerProfile` actor, feature flags in
-KV key `flags/v1` (namespace `parcel-hotline-kv`), cached in memory 60 s; a
-cold cache waits at most 700 ms on the webhook path, then serves defaults
-`{"reschedule_enabled":true,"escalation_enabled":true}` and refreshes in the
-background.
+KV key `flags/v1` (namespace `parcel-hotline-kv`), cached in memory 60 s. On
+the webhook path only a cache that is empty or older than 10 min waits for
+KV — at most 2 s, then it serves defaults
+`{"reschedule_enabled":true,"escalation_enabled":true}` and refreshes in
+the background; a cache between 60 s and 10 min old is answered immediately
+(`stale_ms` says how old it is) and refreshed in the background, so the
+wait is never repeated. (KV reads measured 644-858 ms — see FINDINGS "Flag
+time limit".)
 
 ## Metrics
 
@@ -122,7 +126,9 @@ src/meta.ts            one reader for every _meta / webhook field: rejects
                        wins over the hotline_* one
 src/tools.ts           the six tools, session gating, input normalisation
 src/auth.ts            bearer + Ed25519 webhook signature checks (fail closed)
-src/flags.ts           KV flags with 60 s in-memory cache
+src/flags.ts           KV flags: 60 s cache, 60 s-10 min stale-serve with a
+                       background refresh on the webhook path, 2 s KV budget
+                       (3 s fail-closed on the tool path)
 src/slots.ts           slot ids, SGT day windows, spoken labels
 src/seed.ts            the six fictional parcels
 src/log.ts             one JSON line per event (masked phones, no postcodes)
@@ -138,7 +144,7 @@ tests/*.test.ts        node:test suite; tests/fakes.ts hosts the REAL actor
 
 ```bash
 npm install          # once
-npm test             # node --test tests/*.test.ts (~106 tests, <2 s)
+npm test             # node --test tests/*.test.ts (~114 tests, <5 s)
 npx tsc --noEmit     # strict typecheck (src + tests)
 ```
 
@@ -197,5 +203,7 @@ Try the seeded data with these pairs (fictional):
 | MP1006 | 320110 | in transit, central; no phone on file, so callers must verify |
 
 Flip flags by putting JSON at KV key `flags/v1` (namespace
-`parcel-hotline-kv`), e.g. `{"reschedule_enabled":false}`; the webhook/tool
-path picks it up within 60 s.
+`parcel-hotline-kv`), e.g. `{"reschedule_enabled":false}`; the tool path
+picks it up within 60 s (the tools are what enforce the switch), the
+webhook path within 10 min (a 60 s-10 min old cache is served stale while
+it refreshes).

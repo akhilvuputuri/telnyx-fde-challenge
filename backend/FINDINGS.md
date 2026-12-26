@@ -28,7 +28,8 @@ call counter in `CallerProfile`, verified-parcel + ticket in `CallSession`
 which, per the "Conversation id" section below, arrives only because the
 assistant's MCP-server `extra_meta` setting puts it there; spec 10 wrongly
 assumed Telnyx sends `_meta` by default), flags in KV `flags/v1`
-cached 60 s in memory (700 ms budget on the webhook path, defaults
+cached 60 s in memory (700 ms budget on the webhook path at the time,
+raised to 2 s by the "Flag time limit" fix below — defaults
 `{"reschedule_enabled":true,"escalation_enabled":true}`, background refresh).
 
 ## Commands (verbatim, trimmed) and their results
@@ -150,8 +151,9 @@ $ PATCH /health/deep -> 405      $ GET /nope           -> 404
 
 Latency profile on this function matches spike 02: warm actor round trip
 11-12 ms, fresh actor placement ~685 ms, KV read ~1.0-1.1 s — which is
-exactly why the flags are cached (60 s) and budgeted (700 ms) on the webhook
-path and why hot state lives in actors, not KV.
+exactly why the flags are cached (60 s) and budgeted (700 ms at the time;
+now 2 s, see "Flag time limit") on the webhook path and why hot state
+lives in actors, not KV.
 
 ### Runtime logs (via `telnyx-edge logs parcel-hotline --json`, ingest lags ~1 min)
 
@@ -376,12 +378,69 @@ live, and nothing here was exercised against the real Telnyx runtime
 dispatch, or metrics under live traffic). These remain to be verified on
 the next permitted ship.
 
+## Flag time limit
+
+Date: 2026-12-27. The flag race lost against KV's real latency, so the
+budgets were raised. Per the spec this change was **not deployed** ("Do not
+ship"): the live function still runs the old 700 ms/1.2 s budgets until
+the next permitted ship; the stale-serve and `stale_ms`, also not live,
+are therefore unit-tested only. Verified with `npm test` (114 tests) and
+`npx tsc --noEmit`, both green.
+
+**Measurements** (from the spec; calls 65 s apart, so the flag cache is
+cold as with real single callers): KV reads took 644, 685 and two hit our
+700 ms limit (705, 711). So about half of ordinary calls ran `degraded`
+on default flags, and three such calls in five minutes would raise a
+false alarm. The limit is the cause, not KV: earlier reads measured about
+1 s. Corroborated live on the still-old deployment:
+
+```
+$ curl -sS https://parcel-hotline-a8fbb8bc-9.telnyxcompute.com/health/deep
+{"ok":true,"checks":{"kv":{"ok":true,"ms":858},"actor":{"ok":true,"ms":21},"mcp_tools_list":{"ok":true,"ms":2}}}
+```
+
+858 ms — again past 700 ms and inside the new 2 s budget (the health/deep
+reads recorded earlier in this file measured 984-1089 ms on the same
+function).
+
+**Changes**:
+
+- `FLAGS_BUDGET_MS` 700 -> 2000; `WEBHOOK_BUDGET_MS` 1200 -> 2400. The
+  assistant's webhook timeout is 3000 ms, so the answer still arrives
+  inside it. The webhook race now uses `min(FLAGS_BUDGET_MS, remaining)`
+  instead of a hardcoded 700.
+- The wait is no longer repeated. `FlagsService.get` (webhook path)
+  answers immediately when the cached value is older than 60 s but
+  younger than 10 min (`source:"cache"`, `degraded:null`, new field
+  `stale_ms` with the cache age) and refreshes in the background; only a
+  cache that is empty or older than 10 min waits for KV. The
+  `kv.flags` dependency log line carries `stale_ms` (and `kv_ms:0`)
+  whenever the stale path is taken.
+- The tool path (`getRequired`) is unchanged: freshness stays the 60 s
+  `FLAGS_CACHE_MS` rule there — the tools are what enforce a
+  switched-off feature, so it must take effect within 60 s. Only its
+  `FlagsResult` carries `stale_ms` too (metadata, same decisions).
+- Every comment explaining the old numbers was corrected: `src/flags.ts`,
+  `src/webhook.ts`, `README.md` and the three earlier spots in this file.
+- Tests (`tests/flag-budget.test.ts`): the new constants; a 750 ms cold KV
+  read served by `get()`'s default budget and by the webhook without
+  `degraded:true` (both lose against the old 700/1200 ms code); the 61 s
+  stale window — immediate answer with `stale_ms` set, background refresh
+  landing KV's new value for the next call (the old code waits for KV
+  there instead); the exactly-10-min boundary, which still waits for KV;
+  `getRequired` unchanged (a flag switched off in KV 61 s into a warm
+  cache still bites on the tool path); and a webhook whose 61 s old cache
+  answers without paying a 750 ms KV read.
+
 ## Other observations / caveats
 
 - `FlagsService` background refresh fires after the response is produced; the
   platform may freeze the container first, so a cold cache may serve defaults
   for one request and only pick the KV value up on the next request. This is
-  the documented trade-off ("wait at most 700 ms") and is deliberate.
+  the documented trade-off ("wait at most 2 s" — 700 ms until the "Flag time
+  limit" fix) and is deliberate. Since that fix the same applies to the
+  stale serve: a 60 s-10 min old cache answers immediately and the refreshed
+  value lands only on a later request.
 - The platform probes `GET /` right after a rollout (logged 404 in my
   runtime logs) — that request is not mine.
 - Verify-and-lock applies equally to unknown tracking numbers (a

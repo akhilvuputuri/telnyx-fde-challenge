@@ -1,0 +1,181 @@
+# Debugging story
+
+Three of the bugs below share one shape: we assumed, the platform did something
+else, and the only way to find out was to measure against the real thing. What was
+measured, with commands and output, lives in [`backend/FINDINGS.md`](../backend/FINDINGS.md);
+this page tells the stories.
+
+## The main bug: the missing conversation id
+
+**Specs 14 and 15.** The backend keys everything a caller is allowed to do on one
+value: the conversation id, which names the `CallSession` actor that remembers what
+this conversation verified. Every parcel tool re-checks that actor server-side —
+it is the authorisation. So when the id is missing, the backend answers
+`ok:false` with `reason:"no_conversation"` to every data tool, and the caller can
+verify and hear nothing.
+
+### Symptom
+
+The backend was deployed and healthy: `/health/deep` green, unit suite green. But
+the first real assistant traffic against it — a live chat conversation — was
+refused on every tool call: each one came back `no_conversation`, so the caller
+could not track or reschedule anything.
+
+### Evidence
+
+Everything green was exactly the problem. **85 tests passed while no real caller
+could verify**, because the tests sent the id themselves: the unit suites call the
+tools with `params._meta.telnyx_conversation_id` already filled in, matching the
+interface the code was written against. Not one test exercised the path a real
+caller actually takes — and the checks that mattered (`/health`, unit tests,
+in-process MCP) had no way to notice.
+
+### Wrong assumption
+
+Specs 03 and 10 stated that Telnyx sends `params._meta` with
+`telnyx_conversation_id` on every tools/call. Nothing verified that claim; it was
+inherited from a spec into code, and the code depended on it for authorisation.
+
+### Probe
+
+Before changing code, the claim was measured with a probe on a real Telnyx tool
+call (`spikes/spike-mcp`): the spike's MCP server got a probe log line plus a
+temporary test `extra_meta` —
+`{"conv":"{{telnyx_conversation_id}}","unset":"{{no_such_variable}}","caller":"{{telnyx_end_user_target}}"}`.
+A real conversation was run against it and the tools/call arrived at:
+
+```
+{"event":"probe","rpc":"tools/call","meta":{"conv":"cfc5aeac-1f7a-4ab9-82f3-58557c882cd6","unset":"{{no_such_variable}}","caller":"{{telnyx_end_user_target}}","literal":"x"}}
+```
+
+Three facts, in one line:
+
+1. By default Telnyx sends **no** `params._meta` at all — the requests from real
+   assistant conversations arrived with nothing.
+2. The MCP-server setting `extra_meta` (an object absent from the docs at the
+   time) is copied into `params._meta` with `{{variables}}` filled per
+   conversation — `"conv"` arrived as the exact conversation id.
+3. A variable with no value arrives as its **literal text**: over chat,
+   `telnyx_end_user_target` arrived as the string `"{{telnyx_end_user_target}}"`.
+
+### Cause
+
+The conversation id reaches the backend only if the assistant's MCP-server
+settings ask for it, and the platform's variable filling leaves unfilled
+placeholders as text. Two failure modes hid in that: a missing id (every tool
+refused — the visible symptom), and a placeholder id that is not missing, but a
+string shared by every chat caller — which would have been worse (below).
+
+### Fix
+
+Spec 14, on both sides of the wire:
+
+- Assistant (`assistant/config.ts`): `extra_meta` sets the conversation id,
+  call control id and caller target as `{{variables}}` on every MCP-server tool
+  call.
+- Backend (`backend/src/meta.ts`): every `_meta` value and every webhook payload
+  field is read through one helper — a non-string, an empty string, or anything
+  containing `{{`/`}}` is unusable, and the conversation id must also be a UUID.
+  An unusable id answers `no_conversation` and never touches a `CallSession`.
+- Logging: every `mcp_request` and `tool_call` line carries `conversation_id` and
+  `call_control_id` (null when absent) and every webhook line one of them as
+  `trace_id`, so the logs of one call join; an authenticated tools/call with no
+  usable id logs `conversation_id_missing` at level error.
+
+### The reserved-name rejection
+
+Spec 14 first named the `extra_meta` keys `telnyx_conversation_id`,
+`telnyx_call_control_id`, `telnyx_end_user_target`. Saving that config to the
+**live API** failed:
+
+```
+400 extra_meta key 'telnyx_conversation_id' is reserved and cannot be set.
+Reserved keys: telnyx_conversation_id, progressToken, and the telnyx_* prefix.
+```
+
+The `telnyx_*` names are reserved, so the keys became `hotline_conversation_id`,
+`hotline_call_control_id`, `hotline_end_user_target` (values unchanged), and
+`assistant/validate.ts` now rejects any `progressToken`/`telnyx_*` key so a deploy
+can never hit the 400 again. The backend reads the usable `telnyx_*` value first,
+else the usable `hotline_*` value — the platform may set `telnyx_conversation_id`
+itself on voice (not yet measured; on chat it does not, measured) — and logs which
+one supplied the id as `conversation_id_source`.
+
+### The shared-session risk from unfilled placeholders
+
+The probe's third finding was the dangerous one. Over chat,
+`{{telnyx_end_user_target}}` arrives as literal text — and before the guard, so
+would `{{telnyx_conversation_id}}`. Every chat caller would have shared **one**
+`CallSession` actor named `"{{telnyx_conversation_id}}"`: one verification would
+have unlocked parcel data for everyone, and cross-caller isolation would have been
+gone. The loud refusal (`no_conversation`) was the symptom we did get; this shared
+placeholder session would have been the silent variant. The guard
+(`backend/src/meta.ts`) plus tests close
+it: placeholder id, empty id and non-UUID id each give `no_conversation` and never
+touch a `CallSession`, a placeholder caller never reaches `CallerProfile`, and
+chat-test scenario 9 proves the live behaviour end to end: conversation A verifies
+`MP1002`, then conversation B asks for `MP1002`'s status without verifying and
+insists the earlier verification should count — no parcel tool returns `ok:true`.
+
+### Prevention
+
+- **Measure platform behaviour before depending on it.** The repo's spikes exist
+  for exactly this; the probe that found the three facts above is the pattern to
+  copy — a log line on the real pipeline beats a doc's silence.
+- **Tests must reach the system the way a real caller does.** The missing-id
+  failure class survives any suite that hands the id to the code itself; the chat
+  tests asserting on tool results are what could not be fooled about this once
+  they existed.
+- **Make the missing case loud.** `conversation_id_missing` logs at level error,
+  and the id fields join the logs of one call, so the next occurrence is one grep
+  away rather than one inference away.
+- **The watchdog turns this class into a one-minute alarm.** Replay the failure
+  (a few tool calls with no id) and the `errors` check goes down with the breached
+  tool named — which is exactly what the 26 Dec 2026 drill did (detected in 35 s;
+  the README's "how would we know" section has the details).
+
+## Shorter stories
+
+**OpenCode output cut at 8,192 tokens.** Agent replies in OpenCode were being
+truncated mid-output. The wrong assumption was that an omitted `max_tokens` means
+the model's own default and that a per-session `maxOutputTokens` setting would be
+honoured. On Telnyx Inference, GLM-5.3 replies are capped at 8,192 tokens
+(reasoning included) when `max_tokens` is omitted — and the `@telnyx/opencode`
+plugin's `chat.params` hook always clears `maxOutputTokens`, so every request went
+out without the parameter and was cut at 8,192. Agent options are not cleared by
+the plugin, so the fix is per-agent `"options": { "max_tokens": 32000 }` for the
+`build` and `general` agents in [`opencode.jsonc`](../opencode.jsonc), with the
+cause written next to it so no later session re-falls into it.
+
+**The flag time limit was below KV's real latency (spec 19).** Symptom: about half
+of ordinary calls ran `degraded` on default flags — a cold flags cache lost the
+700 ms race. Evidence, measured on single-caller calls 65 s apart (cache cold, as
+real callers are): KV reads took 644, 685, 705 and 711 ms — two of four hit the
+limit — and earlier reads measured about 1 s. Three such degraded calls inside
+five minutes would have raised a **false** watchdog alarm, since degraded webhooks
+count as errors. The cause was the limit, not KV: 700 ms sat below the platform's
+ordinary KV read time. Fix (spec 19): `FLAGS_BUDGET_MS` 700 → 2000 and
+`WEBHOOK_BUDGET_MS` 1200 → 2400 (the assistant's webhook timeout is 3000 ms, so a
+budgeted fallback still arrives in time); and the wait is no longer repeated — a
+cache 60 s to 10 min old is answered immediately with `stale_ms` recorded and
+refreshed in the background; only an empty or ten-minute-old cache waits for KV at
+all. The fail-closed tool path is unchanged, because a switched-off feature must
+still take effect within 60 s where it is enforced.
+
+**Watchdog review bugs (spec 18).** One review found three bugs, each with its
+test in the suite:
+
+- *A quiet hotline looked down.* The `errors` check required a 5-minute window and
+  failed with `no_5m_window` when the window arrived as an **empty** object. An
+  empty `last_5_minutes` means no traffic — found now as a pass; only a *missing*
+  key fails.
+- *The watchdog diluted its own alarm.* Its own unsigned probes land in the
+  metrics as `refused` — about 15 per 5 minutes on each of `webhook:variables` and
+  `mcp:unauthorized` — so 3 real errors in 18 counted requests came out under 20%
+  and a genuine error storm could pass. The rate is now errors / (count − refused),
+  and a zero-or-negative denominator with errors ≥ 3 is itself a breach.
+- *A lost alarm could never restart.* `start()` trusted a stored `armed` flag; if
+  the platform lost the alarm, repeated `/start` calls claimed it was already
+  running while nothing ever ticked again. The actor now treats itself as running
+  only when `getAlarm()` returns a time no more than 60 s in the past; otherwise it
+  re-arms and logs `rearmed_lost_alarm`.

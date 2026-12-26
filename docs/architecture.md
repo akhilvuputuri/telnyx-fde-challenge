@@ -1,0 +1,221 @@
+# Architecture
+
+Three moving parts: the Telnyx assistant (defined as code in `assistant/`), the
+hotline backend (one Telnyx Edge Compute function, `backend/`), and the watchdog
+(a second Edge Compute function, `watchdog/`, that watches the backend from the
+outside). Everything below is what the code does; where a behaviour was measured
+rather than assumed, [`backend/FINDINGS.md`](../backend/FINDINGS.md) has the
+measurement.
+
+## Component diagram
+
+```mermaid
+flowchart TB
+  caller["Caller on a phone"]
+
+  subgraph platform["Telnyx assistant platform"]
+    direction TB
+    flow["assistant merlion-parcel-hotline<br>model GLM-5.3-Flash, telephony enabled<br>conversation flow: 12 nodes / 35 edges"]
+    dynvars["dynamic_variables defaults<br>assistant-side, identical to the webhook's safe defaults"]
+    mcpclient["MCP client merlion-parcel-mcp<br>extra_meta hotline_conversation_id, hotline_call_control_id, hotline_end_user_target"]
+  end
+
+  subgraph hotline["Edge Compute function parcel-hotline"]
+    direction TB
+    wh["POST /webhook/variables<br>Ed25519 signature, timestamps within 5 minutes"]
+    mcp["POST /mcp<br>Streamable HTTP MCP, JSON responses, no session<br>bearer MCP_TOKEN, constant-time compare"]
+    health["GET /health, GET /health/deep<br>GET /metrics.json"]
+    subgraph state["Stateful Actors + KV"]
+      direction TB
+      parcel["Parcel actor<br>(one per tracking number)<br>status, slot, failure count, 15 min lock"]
+      slot["DeliverySlot actor<br>(one per slot id)<br>capacity 3, 3 min holds, alarm expiry"]
+      cprofile["CallerProfile actor<br>(one per phone digits)<br>call count, last verified parcel, name"]
+      session["CallSession actor<br>(one per conversation id)<br>verified parcel, ticket"]
+      mactor["Metrics actor<br>(single instance: global)<br>per-minute buckets, last 60 min"]
+      kv["KV namespace parcel-hotline-kv<br>key flags/v1, cached in memory 60 s"]
+    end
+  end
+
+  subgraph watch["Edge Compute function parcel-watchdog"]
+    direction TB
+    wactor["Watch actor (single instance: global)<br>alarm every 20 s, 4 checks in parallel<br>down after 2 fails, up after 2 passes<br>200 ticks / 50 incidents kept"]
+    wpage["GET / status page (HTML, 10 s refresh)<br>GET /status.json (200 up, 503 down or stale)<br>GET /start (idempotent arm)"]
+  end
+
+  operator["Operator"]
+  secs["Org secrets<br>MCP_TOKEN, TELNYX_PUBLIC_KEY<br>(injected at deploy time)"]
+
+  caller -->|"dials the hotline number"| flow
+  flow -->|"signed dynamic-variables request, 3 s timeout"| wh
+  flow -->|"MCP tools/call, conversation id arrives via extra_meta in _meta"| mcp
+  wh --> cprofile
+  wh --> kv
+  mcp --> parcel
+  mcp --> slot
+  mcp --> session
+  mcp --> kv
+  mcp --> mactor
+  wh --> mactor
+  wactor -->|"GET /health/deep, GET /metrics.json<br>POST /mcp with no token, unsigned POST /webhook/variables"| health
+  wactor -.->|"ALERT_URL is not configured: alerts are logged only"| operator
+  operator --> health
+  operator --> wpage
+  secs -.-> mcp
+  secs -.-> wh
+```
+
+Notes on the component diagram:
+
+- The assistant attaches two things to every conversation: its assistant-level
+  `dynamic_variables` (identical to the webhook's safe defaults, so a webhook
+  timeout changes nothing) and the MCP server settings. `extra_meta` is the
+  measured way the conversation id reaches the backend: Telnyx sends no
+  `params._meta` by itself on chat (measured; on voice the platform may set it —
+  not yet measured), and `{{variables}}` the platform cannot fill arrive as their
+  literal text, so the backend pattern-matches and rejects placeholders.
+- The watchdog talks only to the hotline's public URLs — the same paths a caller's
+  assistant would use — and shares no deployment with it. `/status.json` answering
+  503 when down or stale is what an outside uptime service can watch.
+- Secrets are org-scoped and injected as plain environment variables at deploy
+  time; both guarded endpoints fail closed with 503 while a secret is missing.
+
+## Call sequence diagram
+
+One call: greeting, verification, status, and a window move for `MP1003`. The
+platform names and edge conditions come from `assistant/workflow.ts`; the tool
+behaviour from `backend/src/tools.ts`.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as Caller
+    participant A as Assistant (Telnyx)
+    participant H as Hotline backend (parcel-hotline)
+    participant S as Actors and KV
+
+    C->>A: dials the hotline number
+    A->>A: notice speak node: welcome, recording notice, demo notice
+    A->>H: POST /webhook/variables (Ed25519-signed)
+    H->>H: verify signature over timestamp + raw body (5 min window)
+    par dependencies in parallel, under the response budget
+        H->>S: CallerProfile.touch(phone digits)
+        S-->>H: call count, first name, last verified parcel
+    and
+        H->>S: flags read (KV flags/v1, memory cache 60 s)
+        S-->>H: reschedule_enabled / escalation_enabled
+    end
+    H-->>A: 200 dynamic_variables, verified always "no"<br>degraded: still 200 + safe defaults + degraded log
+    A->>C: intent node: greeting (first name only if caller_known) and one question
+    C->>A: "I'd like to change the delivery for parcel em pee one double 0 three"
+    A->>H: tools/call verify_caller(tracking_number, postcode)<br>bearer MCP_TOKEN, conversation id in params._meta
+    Note over H,S: placeholder or non-UUID id -> no_conversation,<br>the CallSession actor is never touched
+    H->>S: Parcel actor: compare postcode, count failures
+    S-->>H: verified yes (5 failures would lock for 15 min)
+    H->>S: CallSession verify(MP1003) for this conversation id
+    H-->>A: ok true, verified yes, say sentence, first_name
+    A->>A: on voice store_fields_as_variables sets the flow variable verified=yes
+    A->>A: expression edge verified == yes fires deterministically
+    A->>H: tools/call get_parcel_status(MP1003)
+    Note over H,S: every data tool re-checks the CallSession actor<br>server-side irrespective of what the model claims
+    H->>S: CallSession check, then Parcel read
+    H-->>A: ok true, status delayed, region central
+    A->>C: spoken summary in plain words
+    C->>A: "Can we move it to another day?"
+    A->>H: tools/call list_delivery_slots(MP1003)
+    H-->>A: up to 3 future windows with places left<br>never the window already booked, current_slot_label included
+    C->>A: "Tuesday morning please"
+    A->>H: tools/call hold_slot(MP1003, slot id)
+    H->>S: DeliverySlot: hold place for 3 minutes (alarm releases expired holds)
+    H-->>A: ok true, spoken slot label
+    A->>C: reads the window back digit-safe, asks for an explicit yes
+    C->>A: "Yes"
+    A->>H: tools/call confirm_reschedule(MP1003, slot id)
+    H->>S: slot hold becomes a booking (idempotent), Parcel moves, old slot freed
+    H-->>A: ok true, booked window label
+    A->>C: confirms the new window, asks if anything else is needed
+    C->>A: "That's all, thank you"
+    A->>A: goodbye speak node, then default edge to the shared hangup tool
+    A-->>C: call ends (time_limit_secs 900, every open step funnels to escalate at 600)
+```
+
+The expression edges (`verified == "yes"`, `verified == "locked"`,
+`reschedule_enabled == "no"`, duration ≥ 600) run without a model call on voice.
+Chat conversations have no stored variables, so `verify`'s LLM edges route those
+cases instead; their conditions are pinned to the exact fragment of the latest
+`verify_caller` result, because the model once took a locked edge after a result
+that was not a lock (see [debugging-story.md](debugging-story.md)).
+
+## Workflow diagram
+
+The conversation flow exactly as built by `buildNodes()` / `buildEdges()` in
+`assistant/workflow.ts`: 12 nodes, 35 edges, start at `notice`. Edge kinds:
+`expr` = deterministic comparison checked by the platform, `llm` = natural-language
+condition judged by the model, `default` = unconditional.
+
+```mermaid
+flowchart TD
+  notice["notice (speak)<br>opening notice"]
+  intent["intent (prompt)<br>greet, find intent"]
+  faq["faq (prompt)<br>hours, windows, rules"]
+  verify["verify (prompt)<br>first parcel: collect, verify_caller"]
+  verifyother["verify_other (prompt)<br>any later parcel: never inherits verification"]
+  service["service (prompt)<br>get_parcel_status"]
+  reschedule["reschedule (prompt)<br>list, hold, confirm"]
+  reschedoff["resched_off (speak)"]
+  locked["locked (speak)"]
+  escalate["escalate (prompt)<br>create_escalation_ticket"]
+  goodbye["goodbye (speak)"]
+  hangup["hangup (tool)"]
+
+  notice -->|"default"| intent
+  intent -->|"expr: duration >= 600 s"| escalate
+  intent -->|"llm: general question"| faq
+  intent -->|"llm: wants a parcel"| verify
+  intent -->|"llm: asks for a human"| escalate
+  intent -->|"llm: done"| goodbye
+  faq -->|"expr: duration >= 600 s"| escalate
+  faq -->|"llm: asks about a parcel"| verifyother
+  faq -->|"llm: asks for a human"| escalate
+  faq -->|"llm: done"| goodbye
+  verify -->|"expr: verified == yes"| service
+  verify -->|"expr: verified == locked"| locked
+  verify -->|"expr: duration >= 600 s"| escalate
+  verify -->|"llm: latest result says verified yes"| service
+  verify -->|"llm: latest result says verified locked"| locked
+  verify -->|"llm: asks for a human"| escalate
+  verifyother -->|"expr: duration >= 600 s"| escalate
+  verifyother -->|"llm: latest result says verified yes"| service
+  verifyother -->|"llm: latest result says verified locked"| locked
+  verifyother -->|"llm: asks for a human"| escalate
+  service -->|"expr: duration >= 600 s"| escalate
+  service -->|"llm: wants to reschedule"| reschedule
+  service -->|"llm: general question"| faq
+  service -->|"llm: another parcel"| verifyother
+  service -->|"llm: asks for a human"| escalate
+  service -->|"llm: done"| goodbye
+  reschedule -->|"expr: reschedule_enabled == no"| reschedoff
+  reschedule -->|"expr: duration >= 600 s"| escalate
+  reschedule -->|"llm: back to status / booking done"| service
+  reschedule -->|"llm: asks for a human"| escalate
+  reschedule -->|"llm: done"| goodbye
+  reschedoff -->|"default"| escalate
+  locked -->|"default"| escalate
+  goodbye -->|"default"| hangup
+  escalate -->|"llm: caller has nothing further"| goodbye
+```
+
+Why the graph is safe, in three points (full reasoning in
+[`assistant/README.md`](../assistant/README.md)):
+
+1. **Expression edges are only trusted where they cannot lie.** `verify` is reached
+   only while `verified` is still `"no"` (from `intent`, the start of the call
+   journey), so a stale `"yes"` cannot short-circuit its way to `service`.
+2. **`verify_other` exists because `verified` is per conversation, not per
+   parcel.** After any completed parcel journey, every path back into
+   verification (`faq`, `service` re-asking) lands in `verify_other`, which has
+   LLM edges only and instructions that an earlier verification never carries
+   over. The server stays safe either way; this keeps the conversation from
+   looping too.
+3. **The base instructions never tell the model to avoid tools**, because on
+   calls every LLM edge *is* offered to the model as a tool — forbidding tools
+   would silently stop routing.
