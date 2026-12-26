@@ -10,12 +10,13 @@
 import type { HotlineDeps } from "./deps.ts";
 import type { ParcelClient, SessionClient, SlotClient } from "./deps.ts";
 import type { ParcelView } from "./actors/parcel.ts";
-import type { SlotInfo } from "./slots.ts";
+import type { SlotInfo, Region } from "./slots.ts";
 import { parseSlotId, upcomingSlots } from "./slots.ts";
 import { reschedulableStatus, statusPhrase } from "./seed.ts";
 import type { ParcelStatus } from "./seed.ts";
+import { digitsOnly } from "./util.ts";
 import { logLine, errorMessage } from "./log.ts";
-import { FLAGS_BUDGET_MS } from "./flags.ts";
+import { FLAGS_TOOL_BUDGET_MS } from "./flags.ts";
 
 export const TOOL_COUNT = 6;
 
@@ -45,6 +46,7 @@ export interface ToolContext {
   requestId: string;
   conversationId: string | null; // params._meta.telnyx_conversation_id
   callControlId: string | null;
+  endUserTarget: string | null; // params._meta.telnyx_end_user_target (phone)
   deps: HotlineDeps;
   // Timings accumulated for the summary tool_call log line.
   actorMs: number;
@@ -120,7 +122,10 @@ interface FlagsRef {
 async function flagsFor(ctx: ToolContext): Promise<FlagsRef | null> {
   const start = ctx.deps.now();
   try {
-    const result = await ctx.deps.flags.get(FLAGS_BUDGET_MS);
+    const result = await ctx.deps.flags.getRequired(FLAGS_TOOL_BUDGET_MS);
+    if (result === null) {
+      throw new Error("flags unreadable within budget");
+    }
     const ms = ctx.deps.now() - start;
     ctx.kvMs += ms;
     logLine("info", "dependency", {
@@ -220,7 +225,7 @@ async function verifiedParcel(
   if (opts.flags === "reschedule") {
     const flags = await flagsFor(ctx);
     if (flags === null) {
-      return { failed: { ok: false, reason: "kv_unavailable", say: GENERIC_FAILURE_SAY } };
+      return { failed: { ok: false, reason: "flags_unavailable", say: GENERIC_FAILURE_SAY } };
     }
     if (!flags.reschedule_enabled) {
       return {
@@ -279,10 +284,13 @@ type SlotCheck =
   | { slot: SlotInfo }
   | { problem: ToolResult };
 
+// The slot argument must be one of the windows we actually offer for the
+// parcel's region right now (well-formed but unoffered ids — Sundays,
+// months away, already started, other regions — are all invalid_slot).
 function checkSlotArgument(
   slotInput: string | null,
   tracking: string,
-  region: string | null,
+  region: Region | null,
   now: number,
 ): SlotCheck {
   if (slotInput === null) {
@@ -294,7 +302,10 @@ function checkSlotArgument(
       },
     };
   }
-  const info = parseSlotId(slotInput);
+  const info =
+    region !== null
+      ? (upcomingSlots(now, region).find((s) => s.slot_id === slotInput) ?? null)
+      : null;
   if (info === null) {
     return {
       problem: {
@@ -302,28 +313,6 @@ function checkSlotArgument(
         reason: "invalid_slot",
         tracking_number: tracking,
         say: "I'm sorry, I don't recognise that delivery window.",
-      },
-    };
-  }
-  if (info.start_ms <= now) {
-    return {
-      problem: {
-        ok: false,
-        reason: "slot_started",
-        tracking_number: tracking,
-        slot_id: info.slot_id,
-        say: "I'm sorry, that window has already started.",
-      },
-    };
-  }
-  if (region !== null && info.region !== region) {
-    return {
-      problem: {
-        ok: false,
-        reason: "wrong_region",
-        tracking_number: tracking,
-        slot_id: info.slot_id,
-        say: "That window is for a different area; I can only offer windows in your region.",
       },
     };
   }
@@ -389,23 +378,61 @@ async function toolVerifyCaller(ctx: ToolContext, args: ToolArgs): Promise<ToolR
     };
   }
 
-  let recorded = false;
-  if (ctx.conversationId !== null) {
-    const session = ctx.deps.session(ctx.conversationId);
-    const record = await timedActor(ctx, "CallSession.recordVerifiedParcel", () =>
-      session.recordVerifiedParcel(tracking, now),
-    );
-    recorded = record !== null;
+  if (ctx.conversationId === null) {
+    // No conversation to record the verification in: every later tool
+    // would refuse, so "verified" must not be reported.
+    return { ok: false, reason: "no_conversation", say: NO_CONVERSATION_SAY };
+  }
+  const session = ctx.deps.session(ctx.conversationId);
+  const record = await timedActor(ctx, "CallSession.recordVerifiedParcel", () =>
+    session.recordVerifiedParcel(tracking, now),
+  );
+  if (record === null) {
+    return { ok: false, reason: "internal_error", say: GENERIC_FAILURE_SAY };
   }
   const name = verified.first_name;
+
+  // Best-effort greeting link (profile data never authorises anything):
+  // remember the parcel for this phone when Telnyx says who is calling,
+  // skip silently when it does not.
+  let linkedToCaller = false;
+  if (ctx.endUserTarget !== null) {
+    const digits = digitsOnly(ctx.endUserTarget);
+    if (digits !== "") {
+      const linked = await timedActor(ctx, "CallerProfile.linkVerifiedParcel", () =>
+        ctx.deps.profile(digits).linkVerifiedParcel(tracking, name),
+      );
+      linkedToCaller = linked !== null;
+    }
+  }
+
   return {
     ok: true,
     verified: "yes",
     tracking_number: tracking,
     first_name: name,
-    recorded_in_session: recorded,
+    linked_to_caller: linkedToCaller,
     say: `Thank you ${name}. I've verified you for parcel ${tracking}.`,
   };
+}
+
+// Retry places whose release failed earlier; clear each one that succeeds.
+async function retryPendingReleases(
+  ctx: ToolContext,
+  parcel: ParcelClient,
+  tracking: string,
+  pending: string[],
+): Promise<void> {
+  for (const slotId of pending) {
+    const released = await timedActor(ctx, "DeliverySlot.release", () =>
+      ctx.deps.slot(slotId).release(tracking),
+    );
+    if (released !== null) {
+      await timedActor(ctx, "Parcel.clearPendingRelease", () =>
+        parcel.clearPendingRelease(slotId),
+      );
+    }
+  }
 }
 
 async function toolGetParcelStatus(ctx: ToolContext, args: ToolArgs): Promise<ToolResult> {
@@ -413,13 +440,21 @@ async function toolGetParcelStatus(ctx: ToolContext, args: ToolArgs): Promise<To
     flags: "none",
   });
   if ("failed" in outcome) return outcome.failed;
+  await retryPendingReleases(
+    ctx,
+    outcome.parcel,
+    outcome.tracking,
+    outcome.view.pending_release_slot_ids,
+  );
 
   const { view, tracking } = outcome;
   const status = view.status as ParcelStatus;
   const slotInfo = view.slot_id !== null ? parseSlotId(view.slot_id) : null;
   const say =
     `Parcel ${tracking} for ${view.recipient_name}, a ${view.item}, is ${statusPhrase(status)}.` +
-    (slotInfo !== null ? ` It's currently scheduled for ${slotInfo.label}.` : "");
+    (slotInfo !== null
+      ? ` It's currently scheduled for ${slotInfo.label}.`
+      : " It's not scheduled for a delivery window yet.");
   return {
     ok: true,
     tracking_number: tracking,
@@ -440,13 +475,21 @@ async function toolListDeliverySlots(ctx: ToolContext, args: ToolArgs): Promise<
   const { view, tracking } = outcome;
   const now = ctx.deps.now();
   const candidates = view.region !== null ? upcomingSlots(now, view.region) : [];
+
+  // Every candidate window is queried in parallel — a cold slot actor
+  // costs ~600 ms, so asking one by one would stretch the first listing
+  // to several seconds.
+  const lefts = await Promise.all(
+    candidates.map((info) =>
+      timedActor(ctx, "DeliverySlot.placesLeft", () =>
+        ctx.deps.slot(info.slot_id).placesLeft(now),
+      ).then((left) => ({ info, left })),
+    ),
+  );
+
   const slots: { slot_id: string; label: string; places_left: number }[] = [];
-  for (const info of candidates) {
+  for (const { info, left } of lefts) {
     if (slots.length >= 3) break;
-    const slot: SlotClient = ctx.deps.slot(info.slot_id);
-    const left = await timedActor(ctx, "DeliverySlot.placesLeft", () =>
-      slot.placesLeft(now),
-    );
     if (left === null) continue; // skip unreachable slot actor
     if (left > 0) {
       slots.push({ slot_id: info.slot_id, label: info.label, places_left: left });
@@ -478,7 +521,7 @@ async function toolHoldSlot(ctx: ToolContext, args: ToolArgs): Promise<ToolResul
   // Tools 4-5 refuse when rescheduling is switched off.
   const flags = await flagsFor(ctx);
   if (flags === null) {
-    return { ok: false, reason: "kv_unavailable", say: GENERIC_FAILURE_SAY };
+    return { ok: false, reason: "flags_unavailable", say: GENERIC_FAILURE_SAY };
   }
   if (!flags.reschedule_enabled) {
     return {
@@ -515,6 +558,16 @@ async function toolHoldSlot(ctx: ToolContext, args: ToolArgs): Promise<ToolResul
       say: "I'm sorry, that window has just filled up.",
     };
   }
+  if (held.already_booked) {
+    return {
+      ok: true,
+      already_booked: true,
+      tracking_number: outcome.tracking,
+      slot_id: info.slot_id,
+      label: info.label,
+      say: `Your parcel is already booked for the ${info.label} window.`,
+    };
+  }
   return {
     ok: true,
     tracking_number: outcome.tracking,
@@ -531,7 +584,7 @@ async function toolConfirmReschedule(ctx: ToolContext, args: ToolArgs): Promise<
 
   const flags = await flagsFor(ctx);
   if (flags === null) {
-    return { ok: false, reason: "kv_unavailable", say: GENERIC_FAILURE_SAY };
+    return { ok: false, reason: "flags_unavailable", say: GENERIC_FAILURE_SAY };
   }
   if (!flags.reschedule_enabled) {
     return {
@@ -553,6 +606,14 @@ async function toolConfirmReschedule(ctx: ToolContext, args: ToolArgs): Promise<
   const info = slotCheck.slot;
 
   const { tracking, parcel, view } = outcome;
+
+  // A place from an earlier failed release is retried on every confirm.
+  await retryPendingReleases(
+    ctx,
+    parcel,
+    tracking,
+    view.pending_release_slot_ids,
+  );
 
   // Idempotency, layer 1: the parcel is already booked into this slot.
   if (view.slot_id === info.slot_id) {
@@ -592,12 +653,27 @@ async function toolConfirmReschedule(ctx: ToolContext, args: ToolArgs): Promise<
     return { ok: false, reason: "internal_error", say: GENERIC_FAILURE_SAY };
   }
 
-  // Free the parcel's previous place (its old slot); best effort.
+  // Free the parcel's previous place (its old slot). When the release
+  // fails, keep it pending on the parcel so the next confirm or status
+  // call retries it instead of leaking the place forever.
   const previousSlotId = assigned.previous_slot_id;
   if (previousSlotId !== null && previousSlotId !== info.slot_id) {
-    await timedActor(ctx, "DeliverySlot.release", () =>
+    const released = await timedActor(ctx, "DeliverySlot.release", () =>
       ctx.deps.slot(previousSlotId).release(tracking),
     );
+    if (released === null) {
+      await timedActor(ctx, "Parcel.addPendingRelease", () =>
+        parcel.addPendingRelease(previousSlotId),
+      );
+      logLine("error", "release_pending", {
+        request_id: ctx.requestId,
+        trace_id: traceOf(ctx),
+        tracking_number: tracking,
+        slot_id: previousSlotId,
+        outcome: "pending",
+        duration_ms: 0,
+      });
+    }
   }
 
   return {
@@ -626,7 +702,7 @@ async function toolCreateEscalationTicket(ctx: ToolContext, args: ToolArgs): Pro
 
   const flags = await flagsFor(ctx);
   if (flags === null) {
-    return { ok: false, reason: "kv_unavailable", say: GENERIC_FAILURE_SAY };
+    return { ok: false, reason: "flags_unavailable", say: GENERIC_FAILURE_SAY };
   }
   if (!flags.escalation_enabled) {
     return {

@@ -12,7 +12,7 @@ import type { ParcelSeed, ParcelStatus } from "../seed.ts";
 import type { Region } from "../slots.ts";
 import { LOCK_MINUTES } from "../slots.ts";
 
-export const PARCEL_STATE_KEY = "state";
+export const PARCEL_STATE_KEY = "state/v2"; // v2: seeds no longer book slots; old deployed states re-seed fresh
 export const VERIFY_LOCK_FAILS = 5;
 
 // Minimal storage surface shared by the real actor and test fakes.
@@ -32,6 +32,7 @@ export interface ParcelState {
   slot_id: string | null; // currently booked slot
   failed_verifications: number;
   locked_until: number; // epoch ms; 0 when not locked
+  pending_release_slot_ids: string[]; // old places whose release failed and must be retried
 }
 
 export interface ParcelView {
@@ -44,6 +45,7 @@ export interface ParcelView {
   region: Region | null;
   slot_id: string | null;
   locked_until: number;
+  pending_release_slot_ids: string[];
 }
 
 function stateFromSeed(seed: ParcelSeed): ParcelState {
@@ -55,9 +57,10 @@ function stateFromSeed(seed: ParcelSeed): ParcelState {
     item: seed.item,
     status: seed.status,
     region: seed.region,
-    slot_id: seed.slot_id,
+    slot_id: null, // seeds never book a place; capacity lives only in DeliverySlot
     failed_verifications: 0,
     locked_until: 0,
+    pending_release_slot_ids: [],
   };
 }
 
@@ -73,6 +76,7 @@ function unknownState(tracking: string): ParcelState {
     slot_id: null,
     failed_verifications: 0,
     locked_until: 0,
+    pending_release_slot_ids: [],
   };
 }
 
@@ -99,6 +103,7 @@ export function toParcelView(state: ParcelState): ParcelView {
     region: state.region,
     slot_id: state.slot_id,
     locked_until: state.locked_until,
+    pending_release_slot_ids: state.pending_release_slot_ids,
   };
 }
 
@@ -112,7 +117,9 @@ export interface ApplyVerifyResult {
 
 // Verify a postcode against the parcel. An unknown tracking number and a
 // wrong postcode produce exactly the same outcome ("no"), so callers cannot
-// distinguish them. Five consecutive failures lock the parcel for 15 minutes.
+// distinguish them. Five consecutive failures lock the parcel for 15
+// minutes; once a lock has expired the count starts fresh, so one more
+// mistake does not immediately lock again.
 export function applyParcelVerify(
   state: ParcelState,
   postcode: string,
@@ -122,22 +129,32 @@ export function applyParcelVerify(
     return { verified: "locked", state, changed: false };
   }
 
-  if (state.known && state.postcode === postcode) {
-    if (state.failed_verifications === 0 && state.locked_until === 0) {
+  // The lock has lapsed: start over from a clean slate.
+  let effective = state;
+  if (state.locked_until !== 0 && state.locked_until <= now) {
+    effective = { ...state, failed_verifications: 0, locked_until: 0 };
+  }
+
+  if (effective.known && effective.postcode === postcode) {
+    if (
+      effective.failed_verifications === 0 &&
+      effective.locked_until === 0 &&
+      state === effective
+    ) {
       return { verified: "yes", state, changed: false };
     }
     const newState: ParcelState = {
-      ...state,
+      ...effective,
       failed_verifications: 0,
       locked_until: 0,
     };
     return { verified: "yes", state: newState, changed: true };
   }
 
-  const failures = state.failed_verifications + 1;
+  const failures = effective.failed_verifications + 1;
   if (failures >= VERIFY_LOCK_FAILS) {
     const newState: ParcelState = {
-      ...state,
+      ...effective,
       failed_verifications: failures,
       locked_until: now + LOCK_MINUTES * 60_000,
     };
@@ -145,7 +162,7 @@ export function applyParcelVerify(
   }
 
   const newState: ParcelState = {
-    ...state,
+    ...effective,
     failed_verifications: failures,
   };
   return { verified: "no", state: newState, changed: true };
@@ -166,6 +183,34 @@ export function applyAssignSlot(
   return {
     state: { ...state, slot_id: slotId },
     result: { ok: true, previous_slot_id: state.slot_id },
+  };
+}
+
+// Remember an old place whose release failed, so a later
+// confirm_reschedule / get_parcel_status can retry it.
+export function applyAddPendingRelease(
+  state: ParcelState,
+  slotId: string,
+): ParcelState {
+  if (!state.known || state.pending_release_slot_ids.includes(slotId)) {
+    return state;
+  }
+  return {
+    ...state,
+    pending_release_slot_ids: [...state.pending_release_slot_ids, slotId],
+  };
+}
+
+export function applyClearPendingRelease(
+  state: ParcelState,
+  slotId: string,
+): ParcelState {
+  if (!state.pending_release_slot_ids.includes(slotId)) return state;
+  return {
+    ...state,
+    pending_release_slot_ids: state.pending_release_slot_ids.filter(
+      (id) => id !== slotId,
+    ),
   };
 }
 
@@ -211,5 +256,27 @@ export class Parcel extends StatefulActor {
       ...applied.result,
       view: toParcelView(applied.result.ok ? applied.state : state),
     };
+  }
+
+  async addPendingRelease(
+    slotId: string,
+  ): Promise<{ ok: true; pending_release_slot_ids: string[] }> {
+    const state = await loadParcelState(this.ctx.storage, this.ctx.id);
+    const next = applyAddPendingRelease(state, slotId);
+    if (next !== state) {
+      await this.ctx.storage.put(PARCEL_STATE_KEY, next);
+    }
+    return { ok: true, pending_release_slot_ids: next.pending_release_slot_ids };
+  }
+
+  async clearPendingRelease(
+    slotId: string,
+  ): Promise<{ ok: true; pending_release_slot_ids: string[] }> {
+    const state = await loadParcelState(this.ctx.storage, this.ctx.id);
+    const next = applyClearPendingRelease(state, slotId);
+    if (next !== state) {
+      await this.ctx.storage.put(PARCEL_STATE_KEY, next);
+    }
+    return { ok: true, pending_release_slot_ids: next.pending_release_slot_ids };
   }
 }

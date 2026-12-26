@@ -2,14 +2,14 @@
 //
 // Verified fail-closed with Telnyx's Ed25519 signature over
 // `${timestamp}|${rawBody}`. Answers within a 1.2 s budget no matter what
-// the dependencies do: caller identity comes from the seed table (caller ID
-// is used for greeting only, never for authorisation), the call counter from
-// a CallerProfile actor, and the flags from the KV cache. If a dependency is
-// slow or fails, we still return 200 with safe defaults and log
-// `degraded: true` with the reason.
+// the dependencies do: the greeting identity comes from the CallerProfile
+// actor (which only ever records parcels this phone verified on a call —
+// caller ID is spoofable, so it is used for the greeting only, never for
+// authorisation), the call counter from the same actor, and the flags from
+// the KV cache. If a dependency is slow or fails, we still return 200 with
+// safe defaults and log `degraded: true` with the reason.
 
 import { verifyWebhookSignature } from "./auth.ts";
-import { lookupCaller } from "./seed.ts";
 import { digitsOnly, maskPhone, withTimeout } from "./util.ts";
 import { logLine, errorMessage } from "./log.ts";
 import type { HotlineDeps } from "./deps.ts";
@@ -118,7 +118,6 @@ export async function handleVariablesWebhook(
 
   const traceId = payload !== null ? (payload.conversationId ?? payload.callControlId) : null;
   const digits = payload !== null ? digitsOnly(payload.endUserTarget) : "";
-  const identity = lookupCaller(digits);
 
   // Run the two dependencies concurrently under the remaining budget.
   const deadline = start + budget;
@@ -177,10 +176,14 @@ export async function handleVariablesWebhook(
   }
 
   let callCount = "1"; // safe default for the greeting
+  let knownTracking: string | null = null;
+  let knownFirstName: string | null = null;
   let actorMs = 0;
   if (profileOutcome.ok && profileOutcome.value !== null) {
     actorMs = now() - profileStart;
     callCount = String(profileOutcome.value.count);
+    knownTracking = profileOutcome.value.last_verified_tracking;
+    knownFirstName = profileOutcome.value.last_verified_first_name;
   } else if (profileOutcome.ok) {
     // payload unparsable: no profile to read, not a dependency failure
     actorMs = 0;
@@ -190,10 +193,10 @@ export async function handleVariablesWebhook(
   }
 
   const variables: DynamicVariables = {
-    caller_known: identity !== null ? "yes" : "no",
-    first_name: identity !== null ? identity.first_name : "there",
+    caller_known: knownTracking !== null ? "yes" : "no",
+    first_name: knownTracking !== null ? (knownFirstName ?? "there") : "there",
     call_count: callCount,
-    open_tracking_number: identity !== null ? (identity.openTrackingNumber ?? "") : "",
+    open_tracking_number: knownTracking ?? "",
     verified: "no", // caller ID is spoofable: never verified from this webhook
     reschedule_enabled: flags.reschedule_enabled ? "yes" : "no",
     escalation_enabled: flags.escalation_enabled ? "yes" : "no",
@@ -209,7 +212,7 @@ export async function handleVariablesWebhook(
       reason: degraded ? degradedReasons.join(",") : null,
       payload_parsed: payload !== null,
       caller_masked: maskPhone(digits),
-      caller_known: identity !== null,
+      caller_known: knownTracking !== null,
       actor_ms: actorMs,
       kv_ms: now() - flagsStart,
     },

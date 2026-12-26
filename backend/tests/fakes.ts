@@ -10,10 +10,13 @@
 import type { ActorContext, AlarmInfo } from "@telnyx/edge-runtime";
 import { Parcel } from "../src/actors/parcel.ts";
 import type { ParcelState } from "../src/actors/parcel.ts";
+import { PARCEL_STATE_KEY } from "../src/actors/parcel.ts";
 import { DeliverySlot } from "../src/actors/deliverySlot.ts";
 import type { SlotState } from "../src/actors/deliverySlot.ts";
 import { SLOT_STATE_KEY } from "../src/actors/deliverySlot.ts";
 import { CallerProfile } from "../src/actors/callerProfile.ts";
+import type { ProfileState } from "../src/actors/callerProfile.ts";
+import { PROFILE_STATE_KEY } from "../src/actors/callerProfile.ts";
 import { CallSession } from "../src/actors/callSession.ts";
 import type { HotlineDeps } from "../src/deps.ts";
 import type {
@@ -119,6 +122,7 @@ export interface FakeDeps extends HotlineDeps {
   deliverAlarm(slotId: string): Promise<void>;
   slotState(slotId: string): SlotState | null;
   parcelState(tracking: string): ParcelState | null;
+  profileState(digits: string): ProfileState | null;
 }
 
 interface SlotEntry {
@@ -199,6 +203,10 @@ export function makeFakeDeps(opts: FakeDepsOptions = {}): FakeDeps {
           mutex.run(() => actor.verifyPostcode(postcode, t)),
         getView: () => mutex.run(() => actor.getView()),
         assignSlot: (slotId: string) => mutex.run(() => actor.assignSlot(slotId)),
+        addPendingRelease: (slotId: string) =>
+          mutex.run(() => actor.addPendingRelease(slotId)),
+        clearPendingRelease: (slotId: string) =>
+          mutex.run(() => actor.clearPendingRelease(slotId)),
       };
     },
 
@@ -232,6 +240,8 @@ export function makeFakeDeps(opts: FakeDepsOptions = {}): FakeDeps {
       const mutex = mutexFor(`profile:${digits}`);
       return {
         touch: (t: number) => mutex.run(() => actor.touch(t)),
+        linkVerifiedParcel: (tracking: string, firstName: string) =>
+          mutex.run(() => actor.linkVerifiedParcel(tracking, firstName)),
       };
     },
 
@@ -277,7 +287,13 @@ export function makeFakeDeps(opts: FakeDepsOptions = {}): FakeDeps {
     parcelState: (tracking: string): ParcelState | null => {
       const entry = parcels.get(tracking);
       if (entry === undefined) return null;
-      return (entry.host.map.get("state") as ParcelState | undefined) ?? null;
+      return (entry.host.map.get(PARCEL_STATE_KEY) as ParcelState | undefined) ?? null;
+    },
+
+    profileState: (digits: string): ProfileState | null => {
+      const entry = profiles.get(digits);
+      if (entry === undefined) return null;
+      return (entry.host.map.get(PROFILE_STATE_KEY) as ProfileState | undefined) ?? null;
     },
   };
 }
@@ -289,12 +305,14 @@ export function toolCtx(
     requestId?: string;
     conversationId?: string | null;
     callControlId?: string | null;
+    endUserTarget?: string | null;
   } = {},
 ): ToolContext {
   return {
     requestId: opts.requestId ?? "req-test",
     conversationId: opts.conversationId === undefined ? null : opts.conversationId,
     callControlId: opts.callControlId === undefined ? null : opts.callControlId,
+    endUserTarget: opts.endUserTarget === undefined ? null : opts.endUserTarget,
     deps,
     actorMs: 0,
     kvMs: 0,

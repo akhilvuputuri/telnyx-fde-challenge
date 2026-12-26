@@ -24,7 +24,7 @@ async function setup(overrides?: { flagsRaw?: string }): Promise<Setup> {
   const ctx = toolCtx(deps, { conversationId: CONV });
 
   const verified = await callTool(ctx, "verify_caller", {
-    // MP1002 is seeded: region west, currently booked 2026-12-30_am_west.
+    // MP1002 is seeded: region west, not scheduled yet.
     tracking_number: "MP1002",
     postcode: "529776",
   });
@@ -35,40 +35,47 @@ async function setup(overrides?: { flagsRaw?: string }): Promise<Setup> {
   });
   assert.equal(listed.ok, true);
   const slots = listed.slots as { slot_id: string }[];
-  assert.ok(slots.length > 0);
+  assert.ok(slots.length >= 2);
   return { deps, ctx, chosenSlot: slots[0]!.slot_id };
 }
 
-test("hold then confirm books the slot and frees the old one", async () => {
+test("hold then confirm books the slot; rescheduling frees the old one", async () => {
   const { deps, ctx, chosenSlot } = await setup();
+  const secondListing = (await callTool(ctx, "list_delivery_slots", {
+    tracking_number: "MP1002",
+  })) as unknown as { slots: { slot_id: string }[] };
 
-  const held = await callTool(ctx, "hold_slot", {
+  // First booking: no previous slot, nothing to free.
+  assert.equal((await callTool(ctx, "hold_slot", {
+    tracking_number: "MP1002",
+    slot_id: chosenSlot,
+  })).ok, true);
+  const booked = await callTool(ctx, "confirm_reschedule", {
     tracking_number: "MP1002",
     slot_id: chosenSlot,
   });
-  assert.equal(held.ok, true);
+  assert.equal(booked.ok, true);
+  assert.equal(booked.previous_slot_id, null);
+  assert.deepEqual(deps.slotState(chosenSlot)!.bookings, ["MP1002"]);
 
-  const confirmed = await callTool(ctx, "confirm_reschedule", {
+  // Move to a different window: the old place must be freed.
+  const nextSlot = secondListing.slots.find((s) => s.slot_id !== chosenSlot)!.slot_id;
+  await callTool(ctx, "hold_slot", { tracking_number: "MP1002", slot_id: nextSlot });
+  const moved = await callTool(ctx, "confirm_reschedule", {
     tracking_number: "MP1002",
-    slot_id: chosenSlot,
+    slot_id: nextSlot,
   });
-  assert.equal(confirmed.ok, true);
+  assert.equal(moved.ok, true);
 
-  // The parcel moved to the new slot.
   const status = await callTool(ctx, "get_parcel_status", {
     tracking_number: "MP1002",
   });
-  assert.equal(status.current_slot_id, chosenSlot);
-
-  // The old seeded slot (2026-12-30_am_west) was never materialised as an
-  // actor before the release (the seed only lives on the Parcel), so it has
-  // no state — and holds no booking for this parcel either way.
-  const oldBookings = deps.slotState("2026-12-30_am_west")?.bookings ?? [];
+  assert.equal(status.current_slot_id, nextSlot);
+  const oldBookings = deps.slotState(chosenSlot)!.bookings;
   assert.equal(oldBookings.includes("MP1002"), false);
-  // The confirmed slot holds exactly one booking for this parcel.
-  const bookings = deps.slotState(chosenSlot)!.bookings;
+  const bookings = deps.slotState(nextSlot)!.bookings;
   assert.equal(bookings.filter((t) => t === "MP1002").length, 1);
-  assert.equal(await deps.slot(chosenSlot).placesLeft(NOW), 2);
+  assert.equal(await deps.slot(nextSlot).placesLeft(NOW), 2);
 });
 
 test("confirming twice never takes a second place", async () => {

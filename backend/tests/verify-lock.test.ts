@@ -16,7 +16,7 @@ test("verify_caller: correct tracking number and postcode verify", async () => {
   assert.equal(result.ok, true);
   assert.equal(result.verified, "yes");
   assert.equal(result.first_name, "Mei");
-  assert.equal(result.recorded_in_session, true);
+  assert.equal(result.linked_to_caller, false); // no end_user_target in this request
 });
 
 test("verify_caller: unknown parcel and wrong postcode give the same reply", async () => {

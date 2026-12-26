@@ -6,6 +6,7 @@
 import { FLAGS_KV_KEY, FlagsService } from "./flags.ts";
 import type { ParcelView, VerifyOutcomeCode } from "./actors/parcel.ts";
 import type { HoldResult, ConfirmResult } from "./actors/deliverySlot.ts";
+import type { ProfileSnapshot } from "./actors/callerProfile.ts";
 
 export interface ParcelClient {
   ping(): Promise<{ ok: true; actor: "Parcel" }>;
@@ -19,6 +20,8 @@ export interface ParcelClient {
     previous_slot_id: string | null;
     view: ParcelView;
   }>;
+  addPendingRelease(slotId: string): Promise<{ ok: true; pending_release_slot_ids: string[] }>;
+  clearPendingRelease(slotId: string): Promise<{ ok: true; pending_release_slot_ids: string[] }>;
 }
 
 export interface SlotClient {
@@ -29,7 +32,8 @@ export interface SlotClient {
 }
 
 export interface ProfileClient {
-  touch(now: number): Promise<{ count: number }>;
+  touch(now: number): Promise<ProfileSnapshot>;
+  linkVerifiedParcel(tracking: string, firstName: string): Promise<{ recorded: true }>;
 }
 
 export interface SessionClient {

@@ -14,6 +14,9 @@
   },
   "permission": {
     "edit": "allow",
+    // "deny" returns an error the model can recover from. The default, "ask", is auto-rejected in
+    // `opencode run` and ends the whole session; that cut three runs short.
+    "external_directory": "deny",
     "bash": {
       "*": "allow",
       "sudo *": "deny",

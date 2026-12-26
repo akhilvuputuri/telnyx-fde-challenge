@@ -74,8 +74,10 @@ test("gated tools: after verification the gated tools work", async () => {
   });
   assert.equal(status.ok, true);
   assert.equal(status.status, "in_transit");
-  assert.equal(status.current_slot_id, "2026-12-29_am_east");
-  assert.equal(status.current_slot_label, "Tuesday the 29th, morning");
+  // Seeds no longer book slots: the parcel is not scheduled yet.
+  assert.equal(status.current_slot_id, null);
+  assert.equal(status.current_slot_label, null);
+  assert.match(String(status.say), /not scheduled/);
 
   const slots = await callTool(ctx, "list_delivery_slots", {
     tracking_number: "MP1001",

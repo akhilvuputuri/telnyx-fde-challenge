@@ -23,11 +23,13 @@ export function newToolContext(
   requestId: string,
   conversationId: string | null,
   callControlId: string | null,
+  endUserTarget: string | null,
 ): ToolContext {
   return {
     requestId,
     conversationId,
     callControlId,
+    endUserTarget,
     deps,
     actorMs: 0,
     kvMs: 0,
@@ -83,28 +85,45 @@ export function makeMcpServer(ctx: ToolContext): Server {
   return server;
 }
 
-// In-process MCP tools/list used by GET /health/deep: registers the real
-// handler on a real SDK Server instance and checks the list shape.
-export function mcpToolsListCheck(): { ok: boolean; ms: number; error?: string } {
-  const start = Date.now();
+// The health check for the MCP surface: a real JSON-RPC tools/list request
+// through the actual SDK transport (handleMcpPost, in process), checking
+// that all six tool names come back.
+export async function mcpToolsListCheck(
+  deps: HotlineDeps,
+): Promise<{ ok: boolean; error?: string }> {
   try {
-    const tools = listTools();
-    const server = new Server(
-      { name: "parcel-hotline-health", version: "1.0.0" },
-      { capabilities: { tools: {} } },
-    );
-    server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools }));
-    void server.close();
-    if (tools.length !== TOOL_COUNT) {
+    const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" });
+    const req = new Request("https://parcel-hotline.internal/mcp", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+      },
+      body,
+    });
+    const res = await handleMcpPost(req, deps, { ok: true }, "health-mcp-tools-list");
+    if (res.status !== 200) {
+      return { ok: false, error: `tools/list answered HTTP ${res.status}` };
+    }
+    const payload = (await res.json()) as {
+      result?: { tools?: { name?: string }[] };
+      error?: { message?: string };
+    };
+    if (payload.error !== undefined) {
+      return { ok: false, error: `tools/list error: ${payload.error.message ?? "unknown"}` };
+    }
+    const names = (payload.result?.tools ?? []).map((t) => t.name);
+    const expected = listTools().map((t) => t.name);
+    const missing = expected.filter((n) => !names.includes(n));
+    if (names.length !== TOOL_COUNT || missing.length !== 0) {
       return {
         ok: false,
-        ms: Date.now() - start,
-        error: `expected ${TOOL_COUNT} tools, found ${tools.length}`,
+        error: `expected [${expected.join(",")}], got [${names.join(",")}]`,
       };
     }
-    return { ok: true, ms: Date.now() - start };
+    return { ok: true };
   } catch (err) {
-    return { ok: false, ms: Date.now() - start, error: errorMessage(err) };
+    return { ok: false, error: errorMessage(err) };
   }
 }
 
@@ -113,6 +132,7 @@ interface RpcInfo {
   tool?: string;
   conversationId?: string;
   callControlId?: string;
+  endUserTarget?: string;
 }
 
 function extractRpcInfo(body: unknown): RpcInfo[] {
@@ -134,11 +154,16 @@ function extractRpcInfo(body: unknown): RpcInfo[] {
         meta && typeof meta["telnyx_call_control_id"] === "string"
           ? (meta["telnyx_call_control_id"] as string)
           : undefined;
+      const endUserTarget =
+        meta && typeof meta["telnyx_end_user_target"] === "string"
+          ? (meta["telnyx_end_user_target"] as string)
+          : undefined;
       return {
         method: typeof m["method"] === "string" ? (m["method"] as string) : undefined,
         tool,
         conversationId,
         callControlId,
+        endUserTarget,
       };
     });
 }
@@ -180,7 +205,8 @@ export async function handleMcpPost(
   const first = infos[0] ?? {};
   const conversationId = first.conversationId ?? null;
   const callControlId = first.callControlId ?? null;
-  const ctx = newToolContext(deps, requestId, conversationId, callControlId);
+  const endUserTarget = first.endUserTarget ?? null;
+  const ctx = newToolContext(deps, requestId, conversationId, callControlId, endUserTarget);
 
   const server = makeMcpServer(ctx);
   const transport = new WebStandardStreamableHTTPServerTransport({

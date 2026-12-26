@@ -1,7 +1,11 @@
 // Feature flags in KV key flags/v1 (JSON), cached in memory for 60 s.
 // On the webhook path the cache is consulted first; if cold, we wait at
 // most 700 ms for KV, then serve defaults and refresh in the background.
-// KV reads cost ~1 s on this platform, so cold reads usually lose the race.
+// The tool path (hold/confirm/escalation) is fail-closed instead: it waits
+// up to FLAGS_TOOL_BUDGET_MS, may serve a stale cached value, and otherwise
+// tells the caller the flags are unavailable (never silently enabled).
+// KV reads cost ~1 s on this platform, so cold reads usually lose the
+// webhook's short race.
 
 import { withTimeout } from "./util.ts";
 import { logLine } from "./log.ts";
@@ -19,9 +23,10 @@ export const DEFAULT_FLAGS: Flags = {
 export const FLAGS_KV_KEY = "flags/v1";
 export const FLAGS_CACHE_MS = 60_000;
 export const FLAGS_BUDGET_MS = 700;
+export const FLAGS_TOOL_BUDGET_MS = 3_000;
 
 export type FlagSource = "cache" | "kv" | "defaults";
-export type FlagDegraded = null | "timeout" | "error" | "invalid";
+export type FlagDegraded = null | "timeout" | "error" | "invalid" | "stale";
 
 export interface FlagsResult {
   flags: Flags;
@@ -115,5 +120,28 @@ export class FlagsService {
       .finally(() => {
         this.refreshing = false;
       });
+  }
+
+  // Fail-closed read for the tool path: wait up to budgetMs for KV, fall
+  // back to a stale cached value when the read fails, and return null when
+  // there is nothing trustworthy to serve — the caller must then refuse.
+  async getRequired(budgetMs: number = FLAGS_TOOL_BUDGET_MS): Promise<FlagsResult | null> {
+    const at = this.now();
+    if (this.cache !== null && at - this.cache.at < FLAGS_CACHE_MS) {
+      return { flags: this.cache.flags, source: "cache", degraded: null };
+    }
+    const raced = await withTimeout(Promise.resolve(this.options.read()), budgetMs);
+    if (raced.ok) {
+      const flags = parseFlags(raced.value ?? null);
+      if (flags !== null) {
+        this.cache = { flags, at: this.now() };
+        return { flags, source: "kv", degraded: null };
+      }
+    }
+    this.refreshInBackground();
+    if (this.cache !== null) {
+      return { flags: this.cache.flags, source: "cache", degraded: "stale" };
+    }
+    return null;
   }
 }

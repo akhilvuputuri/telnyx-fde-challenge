@@ -1,5 +1,7 @@
 // Six fictional parcels for Merlion Parcel. A Parcel actor seeds itself from
-// this table on first use; nothing here is real personal data.
+// this table on first use; nothing here is real personal data. Seeds never
+// carry a slot booking — capacity lives only in the DeliverySlot actors, and
+// hard-coded dates would go stale — and never a phone number.
 
 import type { Region } from "./slots.ts";
 
@@ -17,8 +19,6 @@ export interface ParcelSeed {
   item: string;
   status: ParcelStatus;
   region: Region;
-  phone: string | null; // E.164 with spaces allowed, or null for unrecognised callers
-  slot_id: string | null; // currently booked slot, if any
 }
 
 export const PARCEL_STATUS_PHRASES: Record<ParcelStatus, string> = {
@@ -46,8 +46,6 @@ export const SEEDS: readonly ParcelSeed[] = [
     item: "laptop",
     status: "in_transit",
     region: "east",
-    phone: "+65 9123 4501",
-    slot_id: "2026-12-29_am_east",
   },
   {
     tracking_number: "MP1002",
@@ -56,8 +54,6 @@ export const SEEDS: readonly ParcelSeed[] = [
     item: "box of documents",
     status: "processing",
     region: "west",
-    phone: "+65 9123 4502",
-    slot_id: "2026-12-30_am_west",
   },
   {
     tracking_number: "MP1003",
@@ -66,8 +62,6 @@ export const SEEDS: readonly ParcelSeed[] = [
     item: "medicine",
     status: "delayed",
     region: "central",
-    phone: "+65 9123 4503",
-    slot_id: null,
   },
   {
     tracking_number: "MP1004",
@@ -76,8 +70,6 @@ export const SEEDS: readonly ParcelSeed[] = [
     item: "pair of headphones",
     status: "out_for_delivery",
     region: "east",
-    phone: "+65 9123 4504",
-    slot_id: null,
   },
   {
     tracking_number: "MP1005",
@@ -86,8 +78,6 @@ export const SEEDS: readonly ParcelSeed[] = [
     item: "birthday gift",
     status: "delivered",
     region: "west",
-    phone: "+65 9123 4505",
-    slot_id: null,
   },
   {
     tracking_number: "MP1006",
@@ -96,8 +86,6 @@ export const SEEDS: readonly ParcelSeed[] = [
     item: "keyboard",
     status: "in_transit",
     region: "central",
-    phone: null, // calls from an unknown number: must verify by tracking + postcode
-    slot_id: "2026-12-28_pm_central",
   },
 ];
 
@@ -106,24 +94,4 @@ export function findSeed(tracking: string): ParcelSeed | null {
     if (seed.tracking_number === tracking) return seed;
   }
   return null;
-}
-
-export interface CallerIdentity {
-  first_name: string;
-  openTrackingNumber: string | null;
-}
-
-// Look up a caller by the digits of their phone number. Returns the matched
-// recipient's first name plus their first open (not yet delivered) parcel.
-export function lookupCaller(digits: string): CallerIdentity | null {
-  if (digits === "") return null;
-  const theirs: ParcelSeed[] = SEEDS.filter(
-    (s) => s.phone !== null && s.phone.replace(/\D+/g, "") === digits,
-  );
-  if (theirs.length === 0) return null;
-  const open = theirs.find((s) => s.status !== "delivered");
-  return {
-    first_name: theirs[0]!.first_name,
-    openTrackingNumber: open ? open.tracking_number : null,
-  };
 }

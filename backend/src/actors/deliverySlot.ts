@@ -63,6 +63,7 @@ export function nextAlarmMs(state: SlotState, now: number): number | null {
 
 export interface HoldResult {
   ok: boolean;
+  already_booked?: boolean; // the parcel already holds a booking here: no hold
   reason?: "full";
 }
 
@@ -71,13 +72,17 @@ export interface HoldOutcome extends HoldResult {
 }
 
 // Hold a place for a parcel. Repeating while the hold is still live just
-// extends it, and never takes a second place.
+// extends it, and never takes a second place. A parcel already booked into
+// the slot gets no hold at all — it already has a place.
 export function applyHold(
   state: SlotState,
   tracking: string,
   now: number,
 ): HoldOutcome {
   const purged = purgeExpiredHolds(state, now).state;
+  if (purged.bookings.includes(tracking)) {
+    return { ok: true, already_booked: true };
+  }
   const counts = countPlaces(purged, now);
   const existing = purged.holds[tracking];
   if (existing === undefined && counts.places_left <= 0) {
@@ -161,8 +166,11 @@ export class DeliverySlot extends StatefulActor {
   ): Promise<HoldResult & { places_left: number }> {
     const loaded = await this.load();
     const applied = applyHold(loaded, tracking, now);
-    const state = applied.ok ? applied.state ?? loaded : purgeExpiredHolds(loaded, now).state;
-    if (applied.ok) {
+    const persist = applied.ok && !applied.already_booked;
+    const state = persist
+      ? applied.state ?? loaded
+      : purgeExpiredHolds(loaded, now).state;
+    if (persist) {
       await this.ctx.storage.put(SLOT_STATE_KEY, state);
     }
     await this.rearm(state, now);
