@@ -1,0 +1,14 @@
+# Evidence: which model wrote the code
+
+`opencode-sessions/` holds the OpenCode sessions that wrote this repository's code and docs, exported with
+`opencode export`, one file per session, named after its spec in `specs/`. Follow-up specs 13, 15 and 18 continued the
+sessions of 12, 14 and 17. Secrets, the author's name and IP addresses, and local paths were removed; nothing else was edited.
+
+Assistant messages by model, as recorded: GLM-5.3 961, GLM-5.2 75, GLM-5.3-Flash 33, all through the `telnyx` provider.
+
+## What it cost
+
+About 142M cached input, 1.6M new input and 0.9M output tokens. At the listed GLM-5.3 rates ($0.24, $1.25 and
+$4.00 per 1M) that is about $39, in line with the account balance. Nearly 90% is cached context: every step of an agent
+session sends the whole conversation again, so a 170-step session costs far more than its output suggests. Shorter
+sessions, or GLM-5.3-Flash ($0.027 per 1M cached), would be the first things to change.

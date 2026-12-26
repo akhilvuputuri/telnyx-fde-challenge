@@ -452,3 +452,8 @@ function).
   of any other length is a 503 (configuration problem), not a 401.
 - Log lines never contain postcodes, tokens, signatures or full phone
   numbers (phones are masked to the last 4 digits; asserted in tests).
+
+### Re-measured after the fix (26 Dec 2026)
+
+The same four calls 65 s apart, on the deployed fix: 0 degraded (before: 2 of 4). KV reads in the log took 591 and
+804 ms; the 804 ms read would have failed under the old 700 ms limit. A later call was answered from cache in 1 ms.
