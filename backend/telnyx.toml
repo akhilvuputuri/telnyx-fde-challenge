@@ -18,6 +18,10 @@ type = "CallerProfile"
 binding = "CALL_SESSION"
 type = "CallSession"
 
+[[actors]]
+binding = "METRICS"
+type = "Metrics"
+
 # Secrets are org-scoped and injected as plain environment variables
 # (process.env) on deploy. This project reads:
 #   MCP_TOKEN          - bearer token required by POST /mcp

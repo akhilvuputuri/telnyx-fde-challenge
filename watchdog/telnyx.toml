@@ -1,0 +1,16 @@
+name = "parcel-watchdog"
+main = "src/index.ts"
+compatibility_date = "2026-05-01"
+
+[[actors]]
+binding = "WATCH"
+type = "Watch"
+
+# Environment variables (org-scoped, injected as process.env on deploy):
+#   TARGET    - base URL of the hotline it watches
+#               (default: https://parcel-hotline-a8fbb8bc-9.telnyxcompute.com)
+#   ALERT_URL - optional webhook to POST a JSON alert to on every state change
+
+[edge_compute]
+func_id = "eebcedfb-36ac-4a9f-9f97-8815f3d57600"
+func_name = "parcel-watchdog"

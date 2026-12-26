@@ -14,6 +14,7 @@ import { digitsOnly, maskPhone, withTimeout } from "./util.ts";
 import { usableValue, usableConversationId } from "./meta.ts";
 import { logLine, errorMessage } from "./log.ts";
 import type { HotlineDeps } from "./deps.ts";
+import { MetricsRecorder } from "./metrics.ts";
 import { DEFAULT_FLAGS } from "./flags.ts";
 import type { Flags } from "./flags.ts";
 
@@ -25,6 +26,9 @@ export interface WebhookCallbackConfig {
   // TELNYX_PUBLIC_KEY (base64, raw 32 bytes); undefined => 503, fail closed.
   publicKey: string | undefined;
   budgetMs?: number;
+  // Metric samples for this request accumulate here (spec 16); a throwaway
+  // recorder is used when the caller does not supply one.
+  metrics?: MetricsRecorder;
 }
 
 export interface WebhookSignatureHeaders {
@@ -82,12 +86,22 @@ export async function handleVariablesWebhook(
   const requestId = cfg.requestId;
   const now = () => cfg.deps.now();
   const budget = cfg.budgetMs ?? WEBHOOK_BUDGET_MS;
+  const metrics = cfg.metrics ?? new MetricsRecorder();
 
   const finish = (outcome: WebhookOutcome, extra: Record<string, unknown>): WebhookOutcome => {
+    const durationMs = now() - start;
+    // The request's own sample: a 5xx or a degraded response is an error;
+    // a 401 (signature reject) is the refusal, everything else counts plain.
+    metrics.add({
+      name: "webhook:variables",
+      ms: durationMs,
+      error: outcome.status >= 500 || extra["degraded"] === true,
+      refused: outcome.status === 401,
+    });
     logLine("info", "webhook", {
       request_id: requestId,
       ...extra,
-      duration_ms: now() - start,
+      duration_ms: durationMs,
     });
     return outcome;
   };
@@ -146,6 +160,14 @@ export async function handleVariablesWebhook(
   const [flagsOutcome, profileOutcome] = await Promise.all([
     flagsRace.then((r) => {
       const ms = now() - flagsStart;
+      // A dependency call is an error when it failed or timed out, or when
+      // the flags could only be served from defaults (any degraded value).
+      metrics.add({
+        name: "dep:kv",
+        ms,
+        error: !r.ok || r.value.degraded !== null,
+        refused: false,
+      });
       logLine("info", "dependency", {
         request_id: requestId,
         trace_id: traceId,
@@ -159,6 +181,16 @@ export async function handleVariablesWebhook(
     }),
     profileRace.then((r) => {
       const ms = now() - profileStart;
+      // Only a call that was actually attempted gets a dep:actor sample
+      // (no usable caller, or an unparsable payload, means no call).
+      if (!r.ok || r.value !== null) {
+        metrics.add({
+          name: "dep:actor",
+          ms,
+          error: !r.ok,
+          refused: false,
+        });
+      }
       logLine("info", "dependency", {
         request_id: requestId,
         trace_id: traceId,

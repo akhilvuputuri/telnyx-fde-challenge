@@ -1,11 +1,11 @@
 // Test doubles for unit tests. Deliberately NOT a reimplementation of the
 // actors: the real StatefulActor subclasses (Parcel, DeliverySlot,
-// CallerProfile, CallSession) are instantiated here exactly as the platform
-// runtime instantiates them — `new Subclass(ctx, env)` with `ctx` supplying
-// only `id` and a storage surface. A keyed promise queue mirrors the
-// platform's serialised per-instance dispatch, and a single alarm slot per
-// instance stands in for `ctx.storage.setAlarm`; tests can fire it to run
-// the real `alarm()` handler.
+// CallerProfile, CallSession, Metrics) are instantiated here exactly as the
+// platform runtime instantiates them — `new Subclass(ctx, env)` with `ctx`
+// supplying only `id` and a storage surface. A keyed promise queue mirrors
+// the platform's serialised per-instance dispatch, and a single alarm slot
+// per instance stands in for `ctx.storage.setAlarm`; tests can fire it to
+// run the real `alarm()` handler.
 
 import type { ActorContext, AlarmInfo } from "@telnyx/edge-runtime";
 import { Parcel } from "../src/actors/parcel.ts";
@@ -18,6 +18,9 @@ import { CallerProfile } from "../src/actors/callerProfile.ts";
 import type { ProfileState } from "../src/actors/callerProfile.ts";
 import { PROFILE_STATE_KEY } from "../src/actors/callerProfile.ts";
 import { CallSession } from "../src/actors/callSession.ts";
+import { Metrics } from "../src/actors/metrics.ts";
+import type { MetricsState, MetricsReport } from "../src/actors/metrics.ts";
+import { METRICS_STATE_KEY } from "../src/actors/metrics.ts";
 import type { HotlineDeps } from "../src/deps.ts";
 import type {
   ParcelClient,
@@ -25,6 +28,8 @@ import type {
   SessionClient,
   SlotClient,
 } from "../src/deps.ts";
+import type { MetricSample, MetricsClient } from "../src/metrics.ts";
+import { MetricsRecorder } from "../src/metrics.ts";
 import { FlagsService } from "../src/flags.ts";
 import type { ToolContext } from "../src/tools.ts";
 import { setLogSink } from "../src/log.ts";
@@ -131,6 +136,8 @@ export interface FakeDeps extends HotlineDeps {
   slotState(slotId: string): SlotState | null;
   parcelState(tracking: string): ParcelState | null;
   profileState(digits: string): ProfileState | null;
+  metricsState(): MetricsState | null;
+  recordCalls(): MetricSample[][]; // each record() call's samples, in order
 }
 
 interface SlotEntry {
@@ -167,6 +174,7 @@ export function makeFakeDeps(opts: FakeDepsOptions = {}): FakeDeps {
   const slots = new Map<string, SlotEntry>();
   const profiles = new Map<string, { host: FakeStorageHost; actor: CallerProfile }>();
   const sessions = new Map<string, { host: FakeStorageHost; actor: CallSession }>();
+  const calls: MetricSample[][] = [];
 
   const flagsService = new FlagsService({
     read: () =>
@@ -274,6 +282,21 @@ export function makeFakeDeps(opts: FakeDepsOptions = {}): FakeDeps {
       };
     },
 
+    // The single "global" Metrics instance, exactly as in production.
+    metrics: (() => {
+      const host = hostFor("metrics", "global");
+      const actor = new Metrics(makeCtx(host, "global").ctx, emptyEnv());
+      const mutex = mutexFor("metrics:global");
+      const client: MetricsClient = {
+        record: (samples: MetricSample[], t: number) => {
+          calls.push(samples.map((s) => ({ ...s })));
+          return mutex.run(() => actor.record(samples, t));
+        },
+        snapshot: (t: number): Promise<MetricsReport> => mutex.run(() => actor.snapshot(t)),
+      };
+      return client;
+    })(),
+
     alarmAt: (slotId: string): number | null => {
       const entry = slots.get(slotId);
       return entry === undefined ? null : entry.host.alarmAt;
@@ -303,6 +326,13 @@ export function makeFakeDeps(opts: FakeDepsOptions = {}): FakeDeps {
       if (entry === undefined) return null;
       return (entry.host.map.get(PROFILE_STATE_KEY) as ProfileState | undefined) ?? null;
     },
+
+    metricsState: (): MetricsState | null => {
+      const host = hostFor("metrics", "global");
+      return (host.map.get(METRICS_STATE_KEY) as MetricsState | undefined) ?? null;
+    },
+
+    recordCalls: (): MetricSample[][] => calls.map((c) => c.map((s) => ({ ...s }))),
   };
 }
 
@@ -314,6 +344,7 @@ export function toolCtx(
     conversationId?: string | null;
     callControlId?: string | null;
     endUserTarget?: string | null;
+    metrics?: MetricsRecorder;
   } = {},
 ): ToolContext {
   return {
@@ -322,6 +353,7 @@ export function toolCtx(
     callControlId: opts.callControlId === undefined ? null : opts.callControlId,
     endUserTarget: opts.endUserTarget === undefined ? null : opts.endUserTarget,
     deps,
+    metrics: opts.metrics ?? new MetricsRecorder(),
     actorMs: 0,
     kvMs: 0,
   };

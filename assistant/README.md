@@ -158,10 +158,10 @@ shortcut. `intent → verify` stays as the main entry.
   `hotline_end_user_target: "{{telnyx_end_user_target}}"` into every
   tool call's `params._meta`, `{{variables}}` filled per conversation — the
   measured way the conversation id reaches the backend on chat (Telnyx sends
-  no `_meta` there by itself; on voice it sets `telnyx_conversation_id`
-  itself, which the backend prefers; an unfilled variable arrives as its
-  literal text, which the backend rejects, so every conversation keeps its
-  own session). The keys are `hotline_*`-named because the telnyx_* names are
+   no `_meta` there by itself; on voice it may set `telnyx_conversation_id`
+   itself — not yet measured — which the backend prefers; an unfilled
+   variable arrives as its literal text, which the backend rejects, so every
+   conversation keeps its own session). The keys are `hotline_*`-named because the telnyx_* names are
   reserved — saving them fails live with a 400 — and `validate.ts` rejects
   any `progressToken`/`telnyx_*` key so a deploy never tries.
   `store_fields_as_variables`: `verify_caller` → `verified`,

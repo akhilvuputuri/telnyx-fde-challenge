@@ -13,6 +13,7 @@ import type { ListToolsResult } from "@modelcontextprotocol/sdk/types.js";
 import { callTool, listTools, TOOL_COUNT } from "./tools.ts";
 import type { ToolArgs, ToolContext } from "./tools.ts";
 import type { HotlineDeps } from "./deps.ts";
+import { MetricsRecorder, classifyToolResult } from "./metrics.ts";
 import { usableMetaPair, usableValue, usableConversationId } from "./meta.ts";
 import { logLine, errorMessage } from "./log.ts";
 
@@ -25,6 +26,7 @@ export function newToolContext(
   conversationId: string | null,
   callControlId: string | null,
   endUserTarget: string | null,
+  metrics: MetricsRecorder = new MetricsRecorder(),
 ): ToolContext {
   return {
     requestId,
@@ -32,6 +34,7 @@ export function newToolContext(
     callControlId,
     endUserTarget,
     deps,
+    metrics,
     actorMs: 0,
     kvMs: 0,
   };
@@ -79,6 +82,15 @@ export function makeMcpServer(ctx: ToolContext): Server {
         duration_ms: ctx.deps.now() - start,
         actor_ms: ctx.actorMs,
         kv_ms: ctx.kvMs,
+      });
+      // The tool's own metric sample; classified per spec 16. The dep:kv /
+      // dep:actor samples for this call sit in the same recorder.
+      const outcome = classifyToolResult(result);
+      ctx.metrics.add({
+        name: `mcp:${name}`,
+        ms: ctx.deps.now() - start,
+        error: outcome.error,
+        refused: outcome.refused,
       });
       // One JSON text block: a short voice-friendly `say` plus fields.
       return { content: [{ type: "text", text: JSON.stringify(result) }] };
@@ -193,14 +205,28 @@ function extractRpcInfo(body: unknown): RpcInfo[] {
     });
 }
 
-// POST /mcp body: stateless per-request MCP with JSON responses.
+// POST /mcp body: stateless per-request MCP with JSON responses. `metrics`
+// (the request's recorder) collects the samples the HTTP layer flushes in
+// its single post-response Metrics actor call.
 export async function handleMcpPost(
   req: Request,
   deps: HotlineDeps,
   auth: { ok: true } | { ok: false; reason: string },
   requestId: string,
+  metrics: MetricsRecorder = new MetricsRecorder(),
 ): Promise<Response> {
+  const start = deps.now();
+
   if (!auth.ok) {
+    // 503 (token not configured) is a 5xx, so it counts as an error; a 401
+    // is the unauthorized refusal.
+    const tokenMissing = auth.reason === "mcp_token_not_configured";
+    metrics.add({
+      name: "mcp:unauthorized",
+      ms: deps.now() - start,
+      error: tokenMissing,
+      refused: !tokenMissing,
+    });
     logLine("info", "mcp_request", {
       request_id: requestId,
       conversation_id: null,
@@ -208,12 +234,11 @@ export async function handleMcpPost(
       conversation_id_source: null,
       outcome: "rejected",
       reason: auth.reason,
-      duration_ms: 0,
+      duration_ms: deps.now() - start,
     });
     return Response.json({ error: auth.reason }, { status: auth.reason === "mcp_token_not_configured" ? 503 : 401 });
   }
 
-  const start = deps.now();
   const raw = await req.text();
   let parsed: unknown;
   try {
@@ -236,7 +261,7 @@ export async function handleMcpPost(
   const conversationIdSource = first !== null ? first.conversationIdSource : null;
   const callControlId = first !== null ? first.callControlId : null;
   const endUserTarget = first !== null ? first.endUserTarget : null;
-  const ctx = newToolContext(deps, requestId, conversationId, callControlId, endUserTarget);
+  const ctx = newToolContext(deps, requestId, conversationId, callControlId, endUserTarget, metrics);
 
   // An authenticated tools/call without a usable conversation id would be
   // refused by every gated tool; say so once at error level.

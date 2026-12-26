@@ -7,6 +7,7 @@ import { FLAGS_KV_KEY, FlagsService } from "./flags.ts";
 import type { ParcelView, VerifyOutcomeCode } from "./actors/parcel.ts";
 import type { HoldResult, ConfirmResult } from "./actors/deliverySlot.ts";
 import type { ProfileSnapshot } from "./actors/callerProfile.ts";
+import type { MetricsClient } from "./metrics.ts";
 
 export interface ParcelClient {
   ping(): Promise<{ ok: true; actor: "Parcel" }>;
@@ -49,6 +50,8 @@ export interface HotlineDeps {
   slot(slotId: string): SlotClient;
   profile(digits: string): ProfileClient;
   session(conversationId: string): SessionClient;
+  // The single "global" Metrics actor instance (spec 16).
+  metrics: MetricsClient;
 }
 
 // One FlagsService per container: the 60 s cache is in-memory by design.
@@ -71,5 +74,6 @@ export function makeDeps(env: Env): HotlineDeps {
       env.CALLER_PROFILE.idFromName(digits) as unknown as ProfileClient,
     session: (conversationId: string) =>
       env.CALL_SESSION.idFromName(conversationId) as unknown as SessionClient,
+    metrics: env.METRICS.idFromName("global") as unknown as MetricsClient,
   };
 }

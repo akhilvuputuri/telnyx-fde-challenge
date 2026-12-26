@@ -17,6 +17,7 @@ import type { ParcelStatus } from "./seed.ts";
 import { digitsOnly } from "./util.ts";
 import { logLine, errorMessage } from "./log.ts";
 import { FLAGS_TOOL_BUDGET_MS } from "./flags.ts";
+import type { MetricsRecorder } from "./metrics.ts";
 
 export const TOOL_COUNT = 6;
 
@@ -48,6 +49,9 @@ export interface ToolContext {
   callControlId: string | null;
   endUserTarget: string | null; // params._meta.telnyx_end_user_target (phone)
   deps: HotlineDeps;
+  // Metric samples accumulated during the request; flushed by the single
+  // Metrics actor call the HTTP layer makes after the response is ready.
+  metrics: MetricsRecorder;
   // Timings accumulated for the summary tool_call log line.
   actorMs: number;
   kvMs: number;
@@ -178,6 +182,7 @@ async function timedActor<T>(
     const value = await call();
     const ms = ctx.deps.now() - start;
     ctx.actorMs += ms;
+    ctx.metrics.add({ name: "dep:actor", ms, error: false, refused: false });
     logLine("info", "dependency", {
       request_id: ctx.requestId,
       trace_id: traceOf(ctx),
@@ -190,6 +195,7 @@ async function timedActor<T>(
   } catch (err) {
     const ms = ctx.deps.now() - start;
     ctx.actorMs += ms;
+    ctx.metrics.add({ name: "dep:actor", ms, error: true, refused: false });
     logLine("error", "dependency", {
       request_id: ctx.requestId,
       trace_id: traceOf(ctx),
@@ -217,6 +223,7 @@ async function flagsFor(ctx: ToolContext): Promise<FlagsRef | null> {
     }
     const ms = ctx.deps.now() - start;
     ctx.kvMs += ms;
+    ctx.metrics.add({ name: "dep:kv", ms, error: false, refused: false });
     logLine("info", "dependency", {
       request_id: ctx.requestId,
       trace_id: traceOf(ctx),
@@ -229,6 +236,7 @@ async function flagsFor(ctx: ToolContext): Promise<FlagsRef | null> {
   } catch (err) {
     const ms = ctx.deps.now() - start;
     ctx.kvMs += ms;
+    ctx.metrics.add({ name: "dep:kv", ms, error: true, refused: false });
     logLine("error", "dependency", {
       request_id: ctx.requestId,
       trace_id: traceOf(ctx),
@@ -563,7 +571,16 @@ async function toolListDeliverySlots(ctx: ToolContext, args: ToolArgs): Promise<
 
   const { view, tracking } = outcome;
   const now = ctx.deps.now();
-  const candidates = view.region !== null ? upcomingSlots(now, view.region) : [];
+  const currentInfo = view.slot_id !== null ? parseSlotId(view.slot_id) : null;
+  const currentLabel = currentInfo !== null ? currentInfo.label : null;
+
+  // Never offer the window the parcel is already booked in (found live: a
+  // caller was offered the window they already had); the caller can keep it
+  // (hold/confirm stay idempotent) and up to three OTHER windows are offered.
+  const candidates =
+    view.region !== null
+      ? upcomingSlots(now, view.region).filter((s) => s.slot_id !== view.slot_id)
+      : [];
 
   // Every candidate window is queried in parallel — a cold slot actor
   // costs ~600 ms, so asking one by one would stretch the first listing
@@ -590,7 +607,10 @@ async function toolListDeliverySlots(ctx: ToolContext, args: ToolArgs): Promise<
       ok: true,
       tracking_number: tracking,
       slots: [],
-      say: "I'm sorry, there are no delivery windows with places left right now.",
+      current_slot_label: currentLabel,
+      say: currentLabel !== null
+        ? `You're already booked for ${currentLabel}. I'm sorry, there are no other delivery windows with places left right now.`
+        : "I'm sorry, there are no delivery windows with places left right now.",
     };
   }
 
@@ -599,7 +619,12 @@ async function toolListDeliverySlots(ctx: ToolContext, args: ToolArgs): Promise<
     ok: true,
     tracking_number: tracking,
     slots,
-    say: `I have these delivery windows: ${labels}.`,
+    current_slot_label: currentLabel,
+    say:
+      (currentLabel !== null
+        ? `You're already booked for ${currentLabel}. `
+        : "") +
+      `I have these ${currentLabel !== null ? "other " : ""}delivery windows: ${labels}.`,
   };
 }
 
@@ -857,7 +882,7 @@ export function listTools(): ToolDefinition[] {
     {
       name: "list_delivery_slots",
       description:
-        "List up to three upcoming delivery windows with places left, for the verified parcel's region.",
+        "List up to three upcoming delivery windows with places left, for the verified parcel's region. The window the parcel currently occupies is never among them; when one is booked, the result has its current_slot_label.",
       inputSchema: {
         type: "object",
         properties: {

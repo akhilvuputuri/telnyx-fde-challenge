@@ -1,9 +1,11 @@
 // Routing only. The umbrella manifest (telnyx.toml) points here; this module
-// exports the four StatefulActor classes the [[actors]] bindings name, plus
+// exports the five StatefulActor classes the [[actors]] bindings name, plus
 // the fetch handler.
 //
 //  GET  /health            200, no dependencies
 //  GET  /health/deep        KV + actor + in-process MCP tools/list, 200/503
+//  GET  /metrics.json       aggregates from the Metrics actor, no auth,
+//                           Cache-Control: no-store (503 when the actor fails)
 //  POST /webhook/variables  the assistant's dynamic-variables webhook
 //  POST /mcp                stateless Streamable HTTP MCP (JSON responses);
 //                           other methods on /mcp answer 405
@@ -12,6 +14,7 @@ export { Parcel } from "./actors/parcel.ts";
 export { DeliverySlot } from "./actors/deliverySlot.ts";
 export { CallerProfile } from "./actors/callerProfile.ts";
 export { CallSession } from "./actors/callSession.ts";
+export { Metrics } from "./actors/metrics.ts";
 
 import { randomUUID } from "node:crypto";
 import { checkBearer } from "./auth.ts";
@@ -20,6 +23,7 @@ import { deepHealth } from "./health.ts";
 import { handleMcpPost } from "./mcp.ts";
 import { handleVariablesWebhook } from "./webhook.ts";
 import { makeDeps } from "./deps.ts";
+import { MetricsRecorder, recordMetrics } from "./metrics.ts";
 import { logLine, errorMessage } from "./log.ts";
 
 function jsonResponse(status: number, body: unknown): Response {
@@ -58,9 +62,28 @@ export default {
         return respond(result.ok ? 200 : 503, result);
       }
 
+      if (path === "/metrics.json") {
+        if (method !== "GET") return respond(405, { error: "method not allowed" });
+        // Aggregates only (no phone numbers, tracking numbers or ids), no
+        // auth, and never cached.
+        try {
+          const deps = makeDeps(env);
+          const report = await deps.metrics.snapshot(deps.now());
+          const response = respond(200, report);
+          response.headers.set("cache-control", "no-store");
+          return response;
+        } catch (err) {
+          return respond(503, { error: "metrics_unavailable" }, {
+            error: errorMessage(err),
+          });
+        }
+      }
+
       if (path === "/webhook/variables") {
         if (method !== "POST") return respond(405, { error: "method not allowed" });
         const rawBody = await req.text();
+        const deps = makeDeps(env);
+        const metrics = new MetricsRecorder();
         const outcome = await handleVariablesWebhook(
           rawBody,
           {
@@ -69,13 +92,18 @@ export default {
           },
           {
             requestId,
-            deps: makeDeps(env),
+            deps,
             publicKey: process.env[TELNYX_PUBLIC_KEY_ENV],
+            metrics,
           },
         );
-        return respond(outcome.status, outcome.body, {
+        const response = respond(outcome.status, outcome.body, {
           trace_id: null, // the webhook's own log line carries the trace id
         });
+        // One Metrics actor call per request, after the response is ready,
+        // never awaited: recording cannot delay or fail the response.
+        recordMetrics(deps.metrics, metrics.snapshot(), requestId, deps.now());
+        return response;
       }
 
       if (path === "/mcp") {
@@ -93,7 +121,9 @@ export default {
           req.headers.get("authorization"),
           process.env[MCP_TOKEN_ENV],
         );
-        const response = await handleMcpPost(req, makeDeps(env), auth, requestId);
+        const deps = makeDeps(env);
+        const metrics = new MetricsRecorder();
+        const response = await handleMcpPost(req, deps, auth, requestId, metrics);
         logLine("info", "request", {
           request_id: requestId,
           method,
@@ -101,6 +131,8 @@ export default {
           status: response.status,
           duration_ms: Date.now() - startedAt,
         });
+        // Same as the webhook path: fire-and-forget metric flush.
+        recordMetrics(deps.metrics, metrics.snapshot(), requestId, deps.now());
         return response;
       }
 

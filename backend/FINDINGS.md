@@ -10,7 +10,8 @@ What did **not** work or could not be verified is listed at the end, plainly.
 
 One `telnyx.toml` umbrella project in `backend/` (not `func.toml`) with four
 [[actors]] bindings (`PARCEL:Parcel`, `DELIVERY_SLOT:DeliverySlot`,
-`CALLER_PROFILE:CallerProfile`, `CALL_SESSION:CallSession`), one KV binding
+`CALLER_PROFILE:CallerProfile`, `CALL_SESSION:CallSession`) — since spec 16
+also `METRICS:Metrics` — plus one KV binding
 (`FLAGS`, namespace `parcel-hotline-kv`), and two HTTP surfaces:
 
 - `GET /health`, `GET /health/deep`
@@ -249,15 +250,131 @@ live API failed with
 Reserved keys: telnyx_conversation_id, progressToken, and the telnyx_* prefix.
 ```
 
-so the telnyx_* key names cannot be set by us at all; the platform sets
-`telnyx_conversation_id` itself on voice (on chat it does not — measured,
-all chat traffic arrived with no telnyx_conversation_id). Fix: the assistant's
+so the telnyx_* key names cannot be set by us at all; the platform may set
+`telnyx_conversation_id` itself on voice (not yet measured; on chat it does
+not — measured, all chat traffic arrived with no telnyx_conversation_id).
+Fix: the assistant's
 `extra_meta` keys are now `hotline_conversation_id`,
 `hotline_call_control_id` and `hotline_end_user_target` (values unchanged;
 `assistant/validate.ts` rejects progressToken / telnyx_* keys so a deploy can
 never hit the 400 again), and the backend reads the usable `telnyx_*` value
 first, else the usable `hotline_*` value — same checks for both — logging
 `conversation_id_source` (`telnyx`, `hotline` or null) on `mcp_request`.
+
+## Spec 16: current-slot listing + live metrics (backend only, not shipped)
+
+Date: 2026-12-27. Per the spec this change was **not deployed** ("Do not
+ship"), so nothing below was verified against the live URL; everything was
+verified with the unit suite (`npm test`, 106 tests) and `npx tsc --noEmit`,
+both green. In particular the `Metrics` binding exists only in
+`telnyx.toml`/`telnyx-env.d.ts` (via `telnyx-edge types`, which only
+regenerates the local env d.ts — no ship happened):
+
+```
+$ telnyx-edge types
+✓ Generated binding types for 6 binding(s) at telnyx-env.d.ts
+    env.PARCEL → ActorNamespace<Parcel>
+    env.DELIVERY_SLOT → ActorNamespace<DeliverySlot>
+    env.CALLER_PROFILE → ActorNamespace<CallerProfile>
+    env.CALL_SESSION → ActorNamespace<CallSession>
+    env.METRICS → ActorNamespace<Metrics>
+    env.FLAGS → KvNamespace
+```
+
+### Item 1 — list_delivery_slots no longer offers the booked window
+
+`list_delivery_slots` filters the parcel's own booked slot out of the
+candidate windows before filling its three offers, so the caller is offered
+up to three *other* windows. The result now always carries
+`current_slot_label` (null when nothing is booked, the slot's spoken label
+otherwise), and `say` mentions it when set ("You're already booked for
+Monday the 28th, morning. I have these other delivery windows: …").
+`hold_slot`/`confirm_reschedule` on the parcel's own slot stay idempotent
+(`already_booked` / `idempotent`). Tests
+(`tests/spec16-slots-metrics.test.ts`): booked slot omitted, still three
+offered, label in result and say, null when unbooked.
+
+### Item 2 — the Metrics actor
+
+New `Metrics` StatefulActor (class exported from `src/index.ts`, binding
+`METRICS` in `telnyx.toml`, single instance named `"global"` via
+`idFromName`), keeping per-minute buckets for the last 60 minutes with,
+per `kind:name` (`webhook:variables`, `mcp:<tool>`, `mcp:unauthorized`,
+`dep:kv`, `dep:actor`): count, errors, refused and an 11-bucket latency
+histogram (edges 10/25/50/100/250/500/1000/2500/5000/10000 ms, open top
+bucket). Pure logic in `src/actors/metrics.ts` (`applyRecord`,
+`purgeBuckets`, `percentile`, `aggregate`), tested directly the same way
+as the other actors' pure functions.
+
+**Wait: which was used — nothing.** The spec says "use the platform's
+waitUntil if the runtime types offer it (check node_modules)". Checked:
+`rg -l waitUntil backend/node_modules/@telnyx/` → no match
+(`@telnyx/edge-runtime` 0.16.2 has no `waitUntil` anywhere in its dist
+typings; the only node_modules hits are unrelated AWS-SDK waiter types);
+the platform docs dump (`developers.telnyx.com/public/llms/compute-full.txt`)
+also has no `waitUntil`/`wait_until`; the fetch handler's types are
+`(req, env)` with no execution-context argument. So there is **no
+waitUntil**: the flush is a fire-and-forget promise
+(`void client.record(...).then(log, log)` in `recordMetrics`,
+`src/metrics.ts`), issued once per request after the response is ready
+and never awaited — a failure is logged as `metrics_record_failed`, never
+thrown, and the same freeze-the-container caveat as the flags background
+refresh applies (a flush may occasionally be lost; the next one lands).
+
+Recording is one Metrics actor call per request: samples accumulate in a
+request-scoped `MetricsRecorder` (`dep:kv`/`dep:actor` from
+`src/tools.ts` timedActor/flagsFor and the webhook's flag/profile calls;
+`mcp:<tool>` per tools/call with `classifyToolResult`; `mcp:unauthorized`
+at the bearer gate; `webhook:variables` on the webhook outcome), and
+`src/index.ts` flushes them with one `record()` after building each
+response; requests with no samples (health, 404s, 405s, tools/list, a
+batch with nothing) make no call at all.
+
+Classification, per the spec's list:
+
+- **errors**: exceptions (tool exceptions surface as `internal_error`),
+  5xx (webhook signature gate `public_key_*` 503s; `mcp:unauthorized`
+  with 503 `mcp_token_not_configured`), `internal_error`,
+  `flags_unavailable`, `no_conversation`, degraded webhooks
+  (`degraded:true`), and dependency calls that failed/timed out or served
+  nothing usable (`dep:kv`, `dep:actor`).
+- **refused, not errors**: `mcp:unauthorized` 401s, webhook 401 signature
+  rejects, and the business refusals — every ok:false whose reason is not
+  an error kind (`not_verified`, `not_reschedulable`, `invalid_input`,
+  `invalid_slot`, `full`, `hold_expired`, `reschedule_disabled`,
+  `escalation_disabled`, …). verify_caller's ok:true
+  `verified:"no"`/`"locked"` (wrong postcode / lockout) count as refused.
+  That judgement call is mine; the spec lists only wrong postcode, but
+  "locked" is the same business gate.
+
+### Item 3 — GET /metrics.json
+
+Served from `src/index.ts` (GET only; 405 otherwise; no auth): reads the
+actor's `snapshot(now)` and answers
+`{"last_5_minutes":{name:{count,errors,refused,p50,p95}},"last_60_minutes":{…}}`
+with `Cache-Control: no-store`. Aggregates only — the actor state holds
+names and counts, never a phone, tracking number or id (asserted in the
+test). Percentiles are nearest-rank over the histogram with linear
+interpolation inside the containing bucket (so exact answers are
+deterministic); a percentile falling into the open-ended top bucket
+reports the top finite edge. A failing actor answers 503
+`{"error":"metrics_unavailable"}`.
+
+### Item 4 — the voice `_meta` claim
+
+`backend/README.md`, `backend/FINDINGS.md` and `assistant/README.md`
+claimed the platform *sets* `telnyx_conversation_id` itself on voice; it
+was never measured (only chat traffic was). All three now say "may set it
+on voice; not yet measured" — the measured chat fact (it does not set it
+there) is unchanged.
+
+### What was not done
+
+No ship/deploy: the new `METRICS` binding, route and tool changes are NOT
+live, and nothing here was exercised against the real Telnyx runtime
+(actor serialisation of the `Metrics` class, real `idFromName("global")`
+dispatch, or metrics under live traffic). These remain to be verified on
+the next permitted ship.
 
 ## Other observations / caveats
 
