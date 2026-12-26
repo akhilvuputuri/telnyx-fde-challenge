@@ -1,0 +1,206 @@
+// Offline workflow checks, run before every deploy (and on its own).
+//
+// It inspects the exact conversation_flow object that will be sent to the
+// API, with no network access, and exits 1 if any rule fails:
+//   1. unique ids (nodes among themselves, edges among themselves, and no
+//      id shared between the two namespaces)
+//   2. start_node_id references a real node
+//   3. every edge leaves an existing node and targets an existing node
+//   4. every node is reachable from the start node
+//   5. speak nodes have exactly one outgoing default edge (extras, if any,
+//      must be llm)
+//   6. tool nodes either have no outgoing edges (terminal, e.g. hangup) or
+//      exactly one default edge among their outgoing edges
+//   7. prompt nodes have no default edges
+//   8. prompt nodes carry explicit instructions_mode and tools_mode
+//   9. expression comparisons reference known variables only (assistant
+//      defaults or the reserved telnyx_ namespace), and mustache
+//      placeholders in node text do too
+
+import { pathToFileURL } from "node:url";
+import {
+  buildConversationFlow,
+  type ConversationFlow,
+  type FlowEdge,
+  type FlowNode,
+  type PromptNode,
+  isKnownVariable,
+} from "./workflow.ts";
+import { HANGUP_TOOL_ID_PLACEHOLDER, SAFE_DEFAULT_VARIABLES } from "./config.ts";
+
+// Pull every {{placeholder}} out of a piece of node text.
+function placeholdersOf(text: string): string[] {
+  const out: string[] = [];
+  const rx = /\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}/g;
+  let m: RegExpExecArray | null;
+  while ((m = rx.exec(text)) !== null) {
+    out.push(m[1]!);
+  }
+  return out;
+}
+
+// Walk an expression AST and collect variable names.
+function variablesOf(expr: unknown, acc: string[]): void {
+  if (expr === null || typeof expr !== "object") return;
+  const rec = expr as Record<string, unknown>;
+  if (rec["type"] === "variable" && typeof rec["name"] === "string") {
+    acc.push(rec["name"]);
+  }
+  if (rec["left"] !== undefined) variablesOf(rec["left"], acc);
+  if (rec["right"] !== undefined) variablesOf(rec["right"], acc);
+}
+
+// Text fields that may contain mustache placeholders.
+function textOf(node: FlowNode): string[] {
+  if (node.type === "speak") return [node.message];
+  if (node.type === "prompt") return [node.instructions];
+  return [];
+}
+
+export function validateConversationFlow(flow: ConversationFlow): string[] {
+  const errors: string[] = [];
+  const nodes = flow.nodes;
+  const nodeIds = new Set<string>();
+  const edgeIds = new Set<string>();
+
+  if (typeof flow.start_node_id !== "string" || flow.start_node_id === "") {
+    errors.push("start_node_id must be a non-empty string");
+  }
+
+  for (const node of nodes) {
+    if (nodeIds.has(node.id)) errors.push(`duplicate node id: ${node.id}`);
+    nodeIds.add(node.id);
+  }
+
+  if (typeof flow.start_node_id === "string" && !nodeIds.has(flow.start_node_id)) {
+    errors.push(`start_node_id ${flow.start_node_id} is not a node`);
+  }
+
+  const outgoing = new Map<string, FlowEdge[]>();
+  for (const node of nodes) outgoing.set(node.id, []);
+
+  for (const e of flow.edges) {
+    if (edgeIds.has(e.id)) errors.push(`duplicate edge id: ${e.id}`);
+    edgeIds.add(e.id);
+    if (nodeIds.has(e.id)) errors.push(`edge id ${e.id} collides with a node id`);
+    if (!nodeIds.has(e.start_node_id)) {
+      errors.push(`edge ${e.id}: start node ${e.start_node_id} does not exist`);
+      continue;
+    }
+    // Only node targets are used in this workflow.
+    const target = e.target as { type?: string; node_id?: string };
+    if (
+      target.type !== "node" ||
+      typeof target.node_id !== "string" ||
+      !nodeIds.has(target.node_id)
+    ) {
+      errors.push(`edge ${e.id}: target node ${String(target.node_id)} does not exist`);
+      continue;
+    }
+    (outgoing.get(e.start_node_id) as FlowEdge[]).push(e);
+  }
+
+  // Reachability from the start node.
+  if (typeof flow.start_node_id === "string" && nodeIds.has(flow.start_node_id)) {
+    const seen = new Set<string>([flow.start_node_id]);
+    const queue: string[] = [flow.start_node_id];
+    while (queue.length > 0) {
+      const id = queue.pop() as string;
+      for (const e of outgoing.get(id) as FlowEdge[]) {
+        const to = (e.target as { node_id: string }).node_id;
+        if (!seen.has(to)) {
+          seen.add(to);
+          queue.push(to);
+        }
+      }
+    }
+    for (const id of [...nodeIds].sort()) {
+      if (!seen.has(id)) errors.push(`node ${id} is not reachable from ${flow.start_node_id}`);
+    }
+  }
+
+  // Per-type outgoing-edge rules.
+  for (const node of nodes) {
+    const outs = outgoing.get(node.id) as FlowEdge[];
+    const defaults = outs.filter((e) => e.condition.type === "default");
+    if (node.type === "speak") {
+      for (const e of outs) {
+        if (e.condition.type !== "default" && e.condition.type !== "llm") {
+          errors.push(`speak node ${node.id}: extra edge ${e.id} must be llm, not expression`);
+        }
+      }
+      if (defaults.length !== 1) {
+        errors.push(
+          `speak node ${node.id} must have exactly one default edge, has ${defaults.length}`,
+        );
+      }
+      if (typeof node.message !== "string" || node.message.trim() === "") {
+        errors.push(`speak node ${node.id}: message must be non-empty`);
+      }
+    } else if (node.type === "tool") {
+      if (outs.length > 0 && defaults.length !== 1) {
+        errors.push(
+          `tool node ${node.id} with outgoing edges must have exactly one default edge, has ${defaults.length}`,
+        );
+      }
+    } else {
+      const p = node as PromptNode;
+      if (defaults.length > 0) {
+        errors.push(
+          `prompt node ${node.id} must have no default edge (${defaults.map((e) => e.id).join(", ")})`,
+        );
+      }
+      if (p.instructions_mode !== "append") {
+        errors.push(`prompt node ${node.id}: instructions_mode must be explicit "append"`);
+      }
+      if (p.tools_mode !== "append") {
+        errors.push(`prompt node ${node.id}: tools_mode must be explicit "append"`);
+      }
+      if (typeof p.instructions !== "string" || p.instructions.trim() === "") {
+        errors.push(`prompt node ${node.id}: instructions must be non-empty`);
+      }
+    }
+  }
+
+  // Variable hygiene: expressions and mustache placeholders must name known
+  // variables (assistant defaults or reserved telnyx_ system variables).
+  const allowed = new Set(Object.keys(SAFE_DEFAULT_VARIABLES));
+  for (const e of flow.edges) {
+    if (e.condition.type === "expression") {
+      const vars: string[] = [];
+      variablesOf(e.condition.expression, vars);
+      for (const v of vars) {
+        if (!isKnownVariable(v, allowed)) {
+          errors.push(`edge ${e.id}: unknown variable "${v}" in expression`);
+        }
+      }
+    }
+  }
+  for (const node of nodes) {
+    for (const text of textOf(node)) {
+      for (const ph of placeholdersOf(text)) {
+        if (!isKnownVariable(ph, allowed)) {
+          errors.push(`node ${node.id}: unknown template variable "{{${ph}}}"`);
+        }
+      }
+    }
+  }
+
+  return errors;
+}
+
+function main(): void {
+  const flow = buildConversationFlow(HANGUP_TOOL_ID_PLACEHOLDER);
+  const errors = validateConversationFlow(flow);
+  if (errors.length > 0) {
+    for (const e of errors) console.error(`workflow invalid: ${e}`);
+    process.exit(1);
+  }
+  console.log(
+    `workflow ok: ${flow.nodes.length} nodes, ${flow.edges.length} edges, start ${flow.start_node_id}`,
+  );
+}
+
+if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main();
+}

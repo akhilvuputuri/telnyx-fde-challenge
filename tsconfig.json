@@ -1,0 +1,24 @@
+// Root typecheck config: covers assistant/ only, so the spec's literal
+// command "npx -p typescript tsc --noEmit" works from the repo root. backend/
+// and spikes/ keep their own tsconfigs. @types/node is reused from
+// backend/node_modules, so no new install is needed.
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2022"],
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "strict": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "forceConsistentCasingInFileNames": true,
+    "allowImportingTsExtensions": true,
+    "verbatimModuleSyntax": true,
+    "erasableSyntaxOnly": true,
+    "noEmit": true,
+    "types": ["node"],
+    "typeRoots": ["./backend/node_modules/@types"]
+  },
+  "include": ["assistant/**/*.ts"],
+  "exclude": ["backend", "spikes", "node_modules"]
+}

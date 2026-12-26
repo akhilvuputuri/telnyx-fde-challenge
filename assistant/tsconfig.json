@@ -1,0 +1,22 @@
+// Typecheck config for the assistant package (JSONC). @types/node is reused
+// from backend/node_modules to avoid a second install: `npx -p typescript
+// tsc --noEmit` from the repo root uses the root tsconfig.json.
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2022"],
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "strict": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "forceConsistentCasingInFileNames": true,
+    "allowImportingTsExtensions": true,
+    "verbatimModuleSyntax": true,
+    "erasableSyntaxOnly": true,
+    "noEmit": true,
+    "types": ["node"],
+    "typeRoots": ["../backend/node_modules/@types"]
+  },
+  "include": ["*.ts"]
+}
