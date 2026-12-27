@@ -159,11 +159,25 @@ export const N = {
 
 export const START_NODE_ID = N.notice;
 
+// The goodbye line is shared by both assistants' goodbye speak nodes: one
+// source, and the chat-test's early-goodbye rule looks for exactly this text.
+export const GOODBYE_TEXT = "Thank you for calling Merlion Parcel. Goodbye.";
+
 // Seconds after which any still-open step funnels the call to escalation.
 // The call itself is cut off by telephony time_limit_secs (900 s).
 export const ESCALATE_AFTER_SECS = 600;
 
 // ---- the graph ----
+
+// Spec 22: the goodbye edges are explicit. On chat Telnyx judges LLM edges
+// in a separate call after each reply, so the old "has nothing further"
+// wording fired as soon as the task was done — the assistant asked "anything
+// else?" and, with no caller message in between, said goodbye itself.
+// Shared by the main assistant's goodbye edges and the care assistant's own
+// "done" edge: in both flows only the caller's own farewell counts.
+const IS_DONE_PROMPT =
+  "Take this transition only when the caller's own most recent message says goodbye, declines more help, or says they are finished. " +
+  "A completed booking or ticket is not enough. Never take this transition when the assistant has just asked something the caller has not answered.";
 
 export function buildNodes(hangupSharedToolId: string): FlowNode[] {
   return [
@@ -247,7 +261,7 @@ export function buildNodes(hangupSharedToolId: string): FlowNode[] {
         "anything: say plainly that no ticket was made and ask the caller to ring back during opening hours, " +
         `${COMPANY_FACTS.hours}. Never invent a ticket number. When the caller has nothing further, finish politely.`,
     ),
-    speak(N.goodbye, "Goodbye", "Thank you for calling Merlion Parcel. Goodbye."),
+    speak(N.goodbye, "Goodbye", GOODBYE_TEXT),
     toolStep(N.hangup, "End call", hangupSharedToolId),
   ];
 }
@@ -260,9 +274,9 @@ export function buildEdges(): FlowEdge[] {
   // in a separate call after each reply, so the old "has nothing further"
   // wording fired as soon as the task was done — the assistant asked "anything
   // else?" and, with no caller message in between, said goodbye itself.
-  const isDone =
-    "Take this transition only when the caller's own most recent message says goodbye, declines more help, or says they are finished. " +
-    "A completed booking or ticket is not enough. Never take this transition when the assistant has just asked something the caller has not answered.";
+  // Shared by the main assistant's goodbye edges and the care assistant's
+  // own "done" edge: in both flows only the caller's own farewell counts.
+  const isDone = IS_DONE_PROMPT;
   return [
     // -- notice (speak): default advance --
     defaultEdge("e_notice_intent", N.notice, N.intent),
@@ -406,6 +420,54 @@ export function buildConversationFlow(hangupSharedToolId: string): ConversationF
     start_node_id: START_NODE_ID,
     nodes: buildNodes(hangupSharedToolId),
     edges: buildEdges(),
+  };
+}
+
+// ---- the care assistant's own flow (spec 27) ----
+
+// The conversation arrives already in progress (the main assistant's edges
+// hand it over), so the flow has no greeting: one prompt node carries the
+// whole care-desk job, then the shared goodbye and hangup close the call.
+export const CARE_NODES = {
+  care: "c_care",
+  goodbye: "c_goodbye",
+  hangup: "c_hangup",
+} as const;
+
+export const CARE_START_NODE_ID = CARE_NODES.care;
+
+export function buildCareNodes(hangupSharedToolId: string): FlowNode[] {
+  return [
+    prompt(
+      CARE_NODES.care,
+      "Care desk",
+      "The caller has been passed to you from the main assistant, and the conversation so far is already here: " +
+        "do not greet again, and do not re-ask something that was already said or answered. " +
+        "If the one-line problem is not already clear from the conversation, ask one short question for it; one question at a time. " +
+        "When you have it, call create_escalation_ticket with a short reason and the one-line problem, " +
+        "and tell the caller what the tool returned: the ticket number, read digit by digit if it contains digits, " +
+        "and only then say a colleague will follow up. " +
+        "If the tool fails or says tickets are unavailable, do not promise anything: say plainly that no ticket was made " +
+        `and ask the caller to ring back during opening hours, ${COMPANY_FACTS.hours}. Never invent a ticket number. ` +
+        "When the caller has nothing further, finish politely.",
+    ),
+    speak(CARE_NODES.goodbye, "Care goodbye", GOODBYE_TEXT),
+    toolStep(CARE_NODES.hangup, "End call", hangupSharedToolId),
+  ];
+}
+
+export function buildCareEdges(): FlowEdge[] {
+  return [
+    llmEdge("e_care_done", CARE_NODES.care, IS_DONE_PROMPT, CARE_NODES.goodbye),
+    defaultEdge("e_care_goodbye_hangup", CARE_NODES.goodbye, CARE_NODES.hangup),
+  ];
+}
+
+export function buildCareFlow(hangupSharedToolId: string): ConversationFlow {
+  return {
+    start_node_id: CARE_START_NODE_ID,
+    nodes: buildCareNodes(hangupSharedToolId),
+    edges: buildCareEdges(),
   };
 }
 
