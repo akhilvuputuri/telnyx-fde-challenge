@@ -204,7 +204,7 @@ For a technical audience, with the README as the backdrop:
    or phone routing.
 6. **1.5 min — how it was built and what is not proven.** Telnyx-hosted GLM-5.3
    through OpenCode from `specs/`; reviews, live testing and small corrections
-   with Claude Code directed by the candidate. Tests: 130 backend, 62 watchdog,
+   with Claude Code directed by the candidate. Tests: 132 backend, 62 watchdog,
    58 assistant unit tests plus 14 live chat runs and five browser voice calls.
    Known limits: fictional
    data, phone dial path untested, voice-only variable routing, no alerts. Finish on
@@ -266,5 +266,5 @@ For a technical audience, with the README as the backdrop:
     and was exercised repeatedly: 14 scripted runs plus four isolated
     conversations during the drill, real tool traffic visible in `/metrics.json`
     (`mcp:verify_caller`, `mcp:hold_slot`, `mcp:confirm_reschedule`, tickets). Unit
-    coverage: 130 backend, 62 watchdog, 58 assistant tests. Everything that was
+    coverage: 132 backend, 62 watchdog, 58 assistant tests. Everything that was
     never run is listed plainly in `backend/FINDINGS.md`, not glossed over.

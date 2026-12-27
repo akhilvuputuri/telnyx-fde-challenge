@@ -7,12 +7,19 @@ import { withTimeout } from "./util.ts";
 import { FLAGS_KV_KEY } from "./flags.ts";
 import { mcpToolsListCheck } from "./mcp.ts";
 import { makeDeps } from "./deps.ts";
-import { logLine, errorMessage } from "./log.ts";
+import { logLine } from "./log.ts";
 
 export interface CheckResult {
   ok: boolean;
   ms: number;
   error?: string;
+}
+
+export function failedCheckSummary(entries: Array<[string, CheckResult]>): string {
+  return entries
+    .filter(([, check]) => !check.ok)
+    .map(([name, check]) => `${name}: ${check.error ?? "failed"}`)
+    .join("; ");
 }
 
 const CHECK_TIMEOUT_MS = 3_000;
@@ -73,7 +80,13 @@ export async function deepHealth(env: Env): Promise<DeepCheckResult> {
     actor_ms: actor.ms,
     mcp_ms: mcpCheck.ms,
     duration_ms: Math.max(kv.ms, actor.ms, mcpCheck.ms),
-    error: ok ? null : errorMessage([kv, actor, mcpCheck].filter((c) => !c.ok)),
+    error: ok
+      ? null
+      : failedCheckSummary([
+          ["kv", kv],
+          ["actor", actor],
+          ["mcp_tools_list", mcpCheck],
+        ]),
   });
 
   return {
