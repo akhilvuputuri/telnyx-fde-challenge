@@ -273,7 +273,8 @@ export function buildNodes(hangupSharedToolId: string): FlowNode[] {
         "call confirm_reschedule with the tracking number and the slot id, and report exactly what the tool returned. " +
         "When a tool says rescheduling is unavailable, say so and offer to pass the caller to the care desk instead. " +
         "If the caller then asks for a ticket, a complaint, a human or a callback, reply with only the one short sentence that says " +
-        "you are passing them to the care desk. " +
+        "you are passing them to the care desk, with no question, no offer and no other option, and in that same reply select the " +
+        "routing option that hands the caller to the care desk. " +
         "If any tool reports another problem, say what it said; never invent a booking.",
     ),
     speak(

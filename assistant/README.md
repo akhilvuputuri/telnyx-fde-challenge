@@ -312,7 +312,7 @@ node --experimental-strip-types assistant/deploy.ts
 node --experimental-strip-types assistant/chat-test.ts
 
 # deploys against a stubbed API, plus the chat-test pairing rules
-node --experimental-strip-types --test assistant/tests/deploy.test.ts assistant/tests/pairing.test.ts assistant/tests/spec14.test.ts assistant/tests/spec15.test.ts assistant/tests/spec21.test.ts assistant/tests/spec22.test.ts assistant/tests/spec23.test.ts assistant/tests/spec24.test.ts assistant/tests/spec27.test.ts
+node --experimental-strip-types --test assistant/tests/deploy.test.ts assistant/tests/pairing.test.ts assistant/tests/spec14.test.ts assistant/tests/spec15.test.ts assistant/tests/spec21.test.ts assistant/tests/spec22.test.ts assistant/tests/spec23.test.ts assistant/tests/spec24.test.ts assistant/tests/spec27.test.ts assistant/tests/spec29.test.ts assistant/tests/spec33.test.ts
 
 # typecheck (root tsconfig covers assistant/)
 npx -p typescript tsc --noEmit

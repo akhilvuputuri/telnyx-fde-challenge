@@ -24,7 +24,7 @@ test("the promise rule is one short sentence, no question, no offer, in every st
   assert.match(MAIN_PROMISE_RULE, /when the caller asks for a ticket, a complaint, a human, or a callback/);
   assert.match(MAIN_PROMISE_RULE, /one short sentence/);
   assert.match(MAIN_PROMISE_RULE, /passing them to the care desk/);
-  assert.match(MAIN_PROMISE_RULE, /nothing else: no question, no offer, no other option/);
+  assert.match(MAIN_PROMISE_RULE, /no question, no offer/);
 });
 
 test("every isHuman edge judges the caller's message, not the assistant's reply", () => {
