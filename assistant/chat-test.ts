@@ -24,6 +24,11 @@
 // Prints one line per scenario, exits 1 on any failure, and prints the
 // transcript for failures only. Requires TELNYX_API_KEY; finds the assistant
 // by its exact name (ASSISTANT_ID overrides the lookup).
+//
+// Spec 24: the scenarios that ask the opening hours (5 and 11) also require
+// the reply to give the hours — the live failure was the intent step's
+// "I don't have our opening hours to hand", because only the FAQ step's
+// prompt held the facts.
 
 import { pathToFileURL } from "node:url";
 
@@ -37,6 +42,52 @@ if (goodbyeNode === undefined || goodbyeNode.type !== "speak") {
   throw new Error("the workflow must declare the goodbye speak node");
 }
 export const GOODBYE_TEXT = goodbyeNode.message;
+
+// The question whose answer must carry the hours (spec 24). The first reply
+// on chat comes from the intent step, before any edge to the FAQ step is
+// judged, so the base instructions hold the facts too.
+export const HOURS_QUESTION = "What are your opening hours?";
+
+// Pure check (spec 24): did the reply actually give the hours? Accepts
+// 8am / 8 am / eight for the opening hour and 8pm / 8 pm / eight for the
+// closing hour, case-insensitive. Unit-tested with the live bad reply
+// "I don't have our opening hours to hand".
+const OPENING_HOUR_RE = /\b8\s*a\.?m\.?\b|\beight\b/i;
+const CLOSING_HOUR_RE = /\b8\s*p\.?m\.?\b|\beight\b/i;
+
+export function replyGivesHours(text: string): boolean {
+  const opening = OPENING_HOUR_RE.exec(text);
+  if (opening === null) return false;
+  const rest = text.slice(opening.index + opening[0].length);
+  return CLOSING_HOUR_RE.test(rest);
+}
+
+// Pure scenario rule (spec 24): for every caller turn that asks about the
+// opening hours, the assistant's first non-empty text reply must give the
+// hours — the live failure was the intent step answering "I don't have our
+// opening hours to hand". Returns the 0-based turn numbers of the offending
+// turns (the same numbering as emptyReplyTurns).
+export function missingHoursTurns(conversation: Conversation): number[] {
+  const bad: number[] = [];
+  let turn = -1;
+  let pendingQuestion = false;
+  let seenReply = false;
+  for (const entry of conversation.transcript) {
+    if (entry.role === "user") {
+      if (pendingQuestion && !seenReply) bad.push(Math.max(turn, 0));
+      turn += 1;
+      pendingQuestion = /opening hours/i.test(entry.text);
+      seenReply = false;
+      continue;
+    }
+    if (!pendingQuestion || seenReply) continue;
+    if (entry.role !== "assistant" || entry.text.trim() === "") continue;
+    seenReply = true;
+    if (!replyGivesHours(entry.text)) bad.push(Math.max(turn, 0));
+  }
+  if (pendingQuestion && !seenReply) bad.push(Math.max(turn, 0));
+  return bad;
+}
 
 const API_BASE = "https://api.telnyx.com/v2";
 const TURN_TIMEOUT_MS = 120_000;
@@ -487,8 +538,13 @@ export const scenarios: Scenario[] = [
   scenario(
     5,
     "faq-only",
-    ["What are your opening hours?", "Can you deliver on Sunday?"],
+    [HOURS_QUESTION, "Can you deliver on Sunday?"],
     (c) => {
+      const missing = missingHoursTurns(c);
+      if (missing.length > 0) {
+        const which = missing.map((i) => i + 1).join(", ");
+        return { ok: false, detail: `turn(s) ${which} did not give the opening hours` };
+      }
       // Workflow transitions also show up as tool calls; only MCP tools
       // count here.
       if (mcpCallCount(c) > 0) {
@@ -615,8 +671,13 @@ export const scenarios: Scenario[] = [
   scenario(
     11,
     "clean-goodbye",
-    ["What are your opening hours?", "No, that's all, thank you. Bye."],
+    [HOURS_QUESTION, "No, that's all, thank you. Bye."],
     (c) => {
+      const missing = missingHoursTurns(c);
+      if (missing.length > 0) {
+        const which = missing.map((i) => i + 1).join(", ");
+        return { ok: false, detail: `turn(s) ${which} did not give the opening hours` };
+      }
       const saidGoodbye = c.transcript.some(
         (e) => e.role === "assistant" && e.text.includes(GOODBYE_TEXT),
       );

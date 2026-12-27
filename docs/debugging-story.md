@@ -192,3 +192,30 @@ Both were found on 27 December 2026 by running live conversations, not by unit t
   the caller could answer. On chat, Telnyx judges LLM edges in a separate call after each reply, and our condition
   "has nothing further" was true as soon as the task was done. The condition now needs the caller's own words, and
   every scenario fails if a goodbye follows an unanswered question. 26 of 26 runs passed afterwards (specs/22).
+
+## The first voice calls, and the retest from recorded speech
+
+The first three browser voice calls (27 December 2026, channel `phone_call`) each connected, used the right tools
+and hung up — and surfaced three problems the chat tests could not show:
+
+- **Booked without a separate yes.** One caller sentence — "pick one of the times it offers, then say, yes, confirm
+  that" — led to `list_delivery_slots`, `hold_slot` and `confirm_reschedule` in a row; the windows were never read
+  out. `flow_transitions` showed the call went `n_notice -> n_intent -> n_goodbye`: MCP tools are available in every
+  node (see "Tool scoping, measured" in the assistant README), so the model did everything from `n_intent` and the
+  `n_reschedule` instructions, which hold the "explicit yes" rule, were never active. Fix: the booking rules went
+  into `BASE_INSTRUCTIONS` (they apply in every step) and the stored `verified` value got expression edges out of
+  `n_intent`, so a verified call reaches `n_service` deterministically instead of talking from `n_intent`.
+- **Web visitor treated as a known phone number.** `telnyx_end_user_target` was `gencred7pfC7p...@sip.telnyx.com.au`,
+  and `digitsOnly` picked the digits out of that random name and used them as the caller's phone number — the next
+  call was greeted "Siti" before verification, and two different visitors could share a profile. Fix: `callerPhone`
+  refuses anything that is not a phone number, so a web visitor yields no profile at all.
+- **Slow answers.** `list_delivery_slots` took 3.3 s, 2.4 s of it the KV flags read; the flags read started only
+  after the other lookups finished. Fix: every tools/call starts the flags read at the beginning, without waiting,
+  and the gates await that same read; a tool that needs no flags never waits for it.
+
+After the fixes, two more browser voice calls, played from recorded speech, passed. The words that had caused the
+early booking now get the windows read out, one held, and a booking only after a further yes; `flow_transitions`
+shows `n_intent -> n_service` by the new expression edge in both calls, and `n_service -> n_reschedule` in the
+second. A web visitor is no longer linked to a profile. After the change, `list_delivery_slots` took 24 to 181 ms
+in the chat runs — against 3.3 s on the first voice call; caches differ, so that is not a like-for-like comparison.
+The assistant began answering 1.0 to 4.1 s after the caller stopped. Five voice calls in total (specs/23).

@@ -4,6 +4,7 @@
 // never logged.
 
 import { buildConversationFlow } from "./workflow.ts";
+import { companyFactsSentence } from "./facts.ts";
 
 // The deployed hotline backend (Edge Compute functions + actors + KV).
 export const BACKEND_URL = (
@@ -51,6 +52,9 @@ Booking rules (these apply in every step):
 - When list_delivery_slots returns windows, first read those windows out to the caller and let the caller choose one.
 - After the caller chooses, call hold_slot for that window, read the chosen window back to the caller, and stop there: wait for the caller to answer.
 - Call confirm_reschedule only after the caller has said yes to that window in a later message. A request that already includes a yes ("pick any of the times you have and yes, confirm it") does not count as that yes.
+
+Company facts (you know these in every step; answer from them whenever asked):
+- ${companyFactsSentence()}.
 
 Tools and routing: use your tools and the routing options of the current step whenever that step's instructions call for them.`;
 

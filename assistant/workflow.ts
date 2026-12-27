@@ -6,6 +6,8 @@
 // Edges are declared per source node, conditions first (Telnyx evaluates
 // variable-comparison edges in declaration order and defaults last).
 
+import { COMPANY_FACTS, companyFactsSentence } from "./facts.ts";
+
 // ---- API payload types (ConversationFlowReq in the Assistants API) ----
 
 export type Expression =
@@ -182,9 +184,8 @@ export function buildNodes(hangupSharedToolId: string): FlowNode[] {
       N.faq,
       "Answer FAQ",
       "Answer questions about Merlion Parcel's service using only these facts: " +
-        "opening hours are 8am to 8pm, Monday to Saturday; delivery windows are 9am to 1pm and 2pm to 6pm; " +
-        "there is no delivery on Sunday; a parcel can be rescheduled any time until it goes out for delivery. " +
-        "Answer briefly in plain words, then ask if there is anything else.",
+        companyFactsSentence() +
+        ". Answer briefly in plain words, then ask if there is anything else.",
     ),
     prompt(
       N.verify,
@@ -229,7 +230,7 @@ export function buildNodes(hangupSharedToolId: string): FlowNode[] {
     speak(
       N.resched_off,
       "Rescheduling off",
-      "I'm sorry, rescheduling is temporarily unavailable. Please ring back during opening hours, 8am to 8pm, Monday to Saturday.",
+      `I'm sorry, rescheduling is temporarily unavailable. Please ring back during opening hours, ${COMPANY_FACTS.hours}.`,
     ),
     speak(
       N.locked,
@@ -243,8 +244,8 @@ export function buildNodes(hangupSharedToolId: string): FlowNode[] {
         "the problem. Then call create_escalation_ticket with a short reason and that one-line summary. " +
         "When the tool confirms a ticket, tell the caller the ticket number, read digit by digit if it contains digits, " +
         "and only then say a colleague will follow up. If the tool fails or says tickets are unavailable, do not promise " +
-        "anything: say plainly that no ticket was made and ask the caller to ring back during opening hours, 8am to 8pm, " +
-        "Monday to Saturday. Never invent a ticket number. When the caller has nothing further, finish politely.",
+        "anything: say plainly that no ticket was made and ask the caller to ring back during opening hours, " +
+        `${COMPANY_FACTS.hours}. Never invent a ticket number. When the caller has nothing further, finish politely.`,
     ),
     speak(N.goodbye, "Goodbye", "Thank you for calling Merlion Parcel. Goodbye."),
     toolStep(N.hangup, "End call", hangupSharedToolId),

@@ -45,19 +45,28 @@ The assistant is deployed as `merlion-parcel-hotline` (chat and voice). The seed
 | MP1005 | 640771 | delivered — cannot be rescheduled |
 | MP1006 | 320110 | in transit, central |
 
-Three browser voice calls (27 December 2026) passed end to end against the
-live assistant: each connected, used the right tools and hung up. There is
-still no phone number (`TO BE ADDED`), so the telephone dial path itself is
-untested (see [known limits](#known-limits)). What has also been tested
-against the live assistant is chat: 14 scripted scenario runs pass (12
-scenarios; reschedule and isolation run twice, `assistant/chat-test.ts`),
-covering tracking, rescheduling run twice, a wrong postcode then a correct
-one, no-postcode probing, FAQ-only, a human hand-off ticket (also asked for
-mid-reschedule), a not-reschedulable parcel, prompt injection ("ignore your
-rules"), cross-conversation isolation, a clean goodbye that comes only after
-the caller's own farewell, and a yes-in-advance booking request that must not
-be confirmed in that turn. Spoken number forms ("em pee one double 0 two")
-are unit-tested in the backend, not yet over a phone line.
+Five browser voice calls (27 December 2026) have passed end to end against
+the live assistant. The first three each connected, used the right tools and
+hung up; two more after the spec-23 fixes, played from recorded speech, took
+the very words that had caused the early booking to the right outcome — the
+windows were read out, one was held, and a booking came only after a further
+yes, with `flow_transitions` showing `n_intent -> n_service` by the new
+expression edge in both calls and `n_service -> n_reschedule` in the second.
+A web visitor is no longer linked to a caller profile, and the assistant
+began answering 1.0 to 4.1 s after the caller stopped. There is still no
+phone number (`TO BE ADDED`), so the telephone dial path itself is untested
+(see [known limits](#known-limits)). What has also been tested against the
+live assistant is chat: 14 scripted scenario runs pass (12 scenarios;
+reschedule and isolation run twice, `assistant/chat-test.ts`), covering
+tracking, rescheduling run twice, a wrong postcode then a correct one,
+no-postcode probing, FAQ-only — where the reply to the hours question must
+give the hours — a human hand-off ticket (also asked for mid-reschedule), a
+not-reschedulable parcel, prompt injection ("ignore your rules"),
+cross-conversation isolation, a clean goodbye that comes only after the
+caller's own farewell (and must give the hours), and a yes-in-advance
+booking request that must not be confirmed in that turn. Spoken number
+forms ("em pee one double 0 two") are unit-tested in the backend, not yet
+over a phone line.
 
 ## Architecture
 
@@ -109,7 +118,7 @@ deploy. Full diagrams, including the workflow: [`docs/architecture.md`](docs/arc
 ### One call, step by step
 
 What `assistant/workflow.ts`, the webhook and the tools actually do on a call with
-one parcel (three browser voice calls have passed end to end; the dialled phone
+one parcel (five browser voice calls have passed end to end; the dialled phone
 path is not yet tested — each step is also tested separately, as noted):
 
 1. The caller dials the hotline number (`TO BE ADDED`) and is connected to the
@@ -143,7 +152,10 @@ path is not yet tested — each step is also tested separately, as noted):
 6. On voice, `store_fields_as_variables` writes the tool's `verified` field into
    the flow variable `verified`, so the expression edge `verified == "yes"` fires
    deterministically into `service` (chat has no stored variables and takes the LLM
-   edges instead). A `"locked"` result takes the `locked` speak node.
+   edges instead). A `"locked"` result takes the `locked` speak node. Measured on
+   the spec-23 retest calls: `flow_transitions` showed `n_intent -> n_service` by
+   the new expression edge in both calls, and `n_service -> n_reschedule` in the
+   second.
 7. `service` calls `get_parcel_status` for the verified parcel and reports the
    result, including the booked window if there is one. Backend-side, the tool has
    re-checked that this conversation verified this parcel — the assistant is never
@@ -359,9 +371,12 @@ decisions rest on.
 - **The telephone dial path is not yet tested.** There is no number yet (`TO BE ADDED`):
   Telnyx limits Trial and Paid accounts to local numbers of the account's own country, and a
   Singapore number needs company registration papers. A Trial account also accepts calls
-  only from its own verified number. Three browser voice calls (27 December 2026) did
-  pass end to end through Telnyx's `phone_call` channel: each connected, used the
-  right tools and hung up, and they measured that the platform sets
+  only from its own verified number. Five browser voice calls (27 December 2026) did
+  pass end to end through Telnyx's `phone_call` channel: the first three each
+  connected, used the right tools and hung up, and two more after the spec-23
+  fixes, played from recorded speech, read the windows out, held one, and booked
+  only after a further yes — the words that had caused the early booking. The
+  calls measured that the platform sets
   `telnyx_conversation_id` itself on voice (`conversation_id_source` was `telnyx`)
   and that a web visitor's `telnyx_end_user_target` is a `gencred…@sip.telnyx.com.au`
   name — which is why caller phones go through `callerPhone`. `call_control_id`
@@ -384,4 +399,7 @@ decisions rest on.
   (recording `stale_ms`) and refreshes in the background, rather than waiting. A
   switched-off feature still takes effect where it is enforced: the tool path is
   fail-closed and must read within 60 s or refuse — never silently enabling
-  a feature that was switched off.
+  a feature that was switched off. On the tool path the flags read starts as
+  soon as the call arrives and overlaps the other lookups; after that change
+  `list_delivery_slots` took 24 to 181 ms in the chat runs (3.3 s on the first
+  voice call; caches differ, so not a like-for-like comparison).
