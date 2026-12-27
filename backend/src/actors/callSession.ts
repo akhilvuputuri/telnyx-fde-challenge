@@ -38,6 +38,106 @@ export function newTicketId(): string {
   return `T-${randomBytes(4).toString("hex")}`;
 }
 
+// ---- call trace (spec 25) ----
+// One span per hop that touches the conversation: "webhook" (the
+// dynamic-variables webhook), "mcp" (one tools/call) and "storage" (a
+// storage hop, written by the case-file alarm of spec 26). Privacy is
+// structural: a span is rebuilt from a fixed whitelist of fields before it
+// is stored, so names, postcodes, phone numbers, tool arguments, `say`
+// text and tracking numbers have no field to land in — only fixed dep
+// names, outcome codes and timings are ever passed in.
+
+export const TRACE_KEY = "trace";
+export const TRACE_MAX_SPANS = 200;
+const TRACE_TEXT_MAX = 64;
+const TRACE_ID_MAX = 64;
+const TRACE_DEP_MAX = 8;
+
+export type TraceHop = "webhook" | "mcp" | "storage";
+const TRACE_HOPS: readonly TraceHop[] = ["webhook", "mcp", "storage"];
+
+export interface SpanDep {
+  dep: string;
+  ms: number;
+  outcome: string;
+}
+
+export interface TraceSpan {
+  at: number; // epoch ms when the hop started
+  hop: TraceHop;
+  name: string;
+  request_id: string;
+  outcome: string;
+  reason: string | null;
+  duration_ms: number;
+  deps: SpanDep[];
+}
+
+export function emptySpans(): TraceSpan[] {
+  return [];
+}
+
+function clampInt(value: unknown, fallback: number): number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0
+    ? Math.round(value)
+    : fallback;
+}
+
+function clampText(value: unknown, max: number): string {
+  return typeof value === "string" ? value.slice(0, max) : "";
+}
+
+function toDep(raw: unknown): SpanDep | null {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const rec = raw as Record<string, unknown>;
+  const dep = clampText(rec["dep"], TRACE_TEXT_MAX);
+  if (dep === "") return null;
+  return {
+    dep,
+    ms: clampInt(rec["ms"], 0),
+    outcome: clampText(rec["outcome"], TRACE_TEXT_MAX),
+  };
+}
+
+// Rebuild a span from the whitelist. Anything a caller adds beyond the
+// listed fields is dropped here. An unknown hop is a caller bug: it throws
+// before anything is written, and the recording wrapper around every call
+// catches it (recording never changes or fails a response).
+export function toSpan(raw: unknown): TraceSpan {
+  const rec =
+    raw !== null && typeof raw === "object" && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>)
+      : {};
+  const hop = typeof rec["hop"] === "string" ? (rec["hop"] as TraceHop) : ("" as TraceHop);
+  if (!TRACE_HOPS.includes(hop)) {
+    throw new Error(`trace: unknown hop ${JSON.stringify(String(rec["hop"]))}`);
+  }
+  const deps: SpanDep[] = [];
+  const depsRaw = Array.isArray(rec["deps"]) ? rec["deps"] : [];
+  for (const depRaw of depsRaw.slice(0, TRACE_DEP_MAX)) {
+    const dep = toDep(depRaw);
+    if (dep !== null) deps.push(dep);
+  }
+  const reason = rec["reason"];
+  return {
+    at: clampInt(rec["at"], 0),
+    hop,
+    name: clampText(rec["name"], TRACE_TEXT_MAX),
+    request_id: clampText(rec["request_id"], TRACE_ID_MAX),
+    outcome: clampText(rec["outcome"], TRACE_TEXT_MAX),
+    reason: typeof reason === "string" ? reason.slice(0, TRACE_TEXT_MAX) : null,
+    duration_ms: clampInt(rec["duration_ms"], 0),
+    deps,
+  };
+}
+
+export function applyRecordSpan(spans: TraceSpan[], span: TraceSpan): TraceSpan[] {
+  const next = spans.length >= TRACE_MAX_SPANS
+    ? [...spans.slice(spans.length - TRACE_MAX_SPANS + 1), span]
+    : [...spans, span];
+  return next;
+}
+
 export class CallSession extends StatefulActor {
   private async load(now: number): Promise<SessionState> {
     const existing = await this.ctx.storage.get<SessionState>(SESSION_STATE_KEY);
@@ -74,5 +174,22 @@ export class CallSession extends StatefulActor {
       ticket_id: ticketId,
     });
     return { ticket_id: ticketId, created: true };
+  }
+
+  // Spans live under their own storage key so a conversation's trace can
+  // fill up without touching its verified-parcel/ticket state.
+  async recordSpan(span: TraceSpan): Promise<{ recorded: true }> {
+    const stored = toSpan(span);
+    const spans = (await this.ctx.storage.get<TraceSpan[]>(TRACE_KEY)) ?? emptySpans();
+    await this.ctx.storage.put(TRACE_KEY, applyRecordSpan(spans, stored));
+    return { recorded: true };
+  }
+
+  // Read-only: returns null when nothing was recorded for this conversation,
+  // and never writes (the trace reference function must not create state).
+  async trace(): Promise<TraceSpan[] | null> {
+    const spans = await this.ctx.storage.get<TraceSpan[]>(TRACE_KEY);
+    if (spans === undefined || spans === null || spans.length === 0) return null;
+    return spans;
   }
 }
