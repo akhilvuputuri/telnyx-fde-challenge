@@ -33,13 +33,20 @@ async function createTicket(deps: Deps, conversationId: string): Promise<string>
   return result.ticket_id as string;
 }
 
+// The outbox hand-off (CallSession alarm) plus the writer's put: the two
+// alarm deliveries that end with the object in the bucket.
+async function storeCaseFile(deps: Deps, conversationId: string, ticketId: string): Promise<void> {
+  await deps.deliverSessionAlarm(conversationId);
+  await deps.deliverWriterAlarm(ticketId);
+}
+
 // ---- the happy path: the alarm's object, read back --------------------------
 
 test("GET /cases/<ticket_id> returns the file the alarm stored", async () => {
   const deps = makeFakeDeps();
   const conversationId = testUuid("conv-s26-route-200");
   const ticketId = await createTicket(deps, conversationId);
-  await deps.deliverSessionAlarm(conversationId);
+  await storeCaseFile(deps, conversationId, ticketId);
 
   const outcome = await handleCaseGet(ticketId, okAuth(), envFor(deps), "req-cases-200");
   assert.equal(outcome.status, 200);
@@ -61,7 +68,7 @@ test("a wrong bearer token is 401, a missing one is 401", async () => {
   const deps = makeFakeDeps();
   const conversationId = testUuid("conv-s26-route-401");
   const ticketId = await createTicket(deps, conversationId);
-  await deps.deliverSessionAlarm(conversationId);
+  await storeCaseFile(deps, conversationId, ticketId);
 
   const wrong = await handleCaseGet(ticketId, { ok: false, status: 401, reason: "unauthorized" }, envFor(deps), "req-cases-401");
   assert.equal(wrong.status, 401);
@@ -107,8 +114,8 @@ test("a malformed ticket id is 400 and never touches the bucket", async () => {
 test("an unknown ticket id is 404", async () => {
   const deps = makeFakeDeps();
   const conversationId = testUuid("conv-s26-route-404");
-  await createTicket(deps, conversationId);
-  await deps.deliverSessionAlarm(conversationId);
+  const ticketId = await createTicket(deps, conversationId);
+  await storeCaseFile(deps, conversationId, ticketId);
 
   const outcome = await handleCaseGet("T-00000000", okAuth(), envFor(deps), "req-cases-404");
   assert.equal(outcome.status, 404);
@@ -119,7 +126,7 @@ test("a failing read is 503", async () => {
   const deps = makeFakeDeps();
   const conversationId = testUuid("conv-s26-route-503");
   const ticketId = await createTicket(deps, conversationId);
-  await deps.deliverSessionAlarm(conversationId);
+  await storeCaseFile(deps, conversationId, ticketId);
   deps.caseBucket.failNextGets = 1;
 
   const outcome = await handleCaseGet(ticketId, okAuth(), envFor(deps), "req-cases-503");
@@ -133,7 +140,7 @@ test("through the fetch handler: 200 with the file, 401, 400, 404, 405", async (
   const deps = makeFakeDeps();
   const conversationId = testUuid("conv-s26-handler");
   const ticketId = await createTicket(deps, conversationId);
-  await deps.deliverSessionAlarm(conversationId);
+  await storeCaseFile(deps, conversationId, ticketId);
 
   const env = envFor(deps);
   const savedToken = process.env.MCP_TOKEN;

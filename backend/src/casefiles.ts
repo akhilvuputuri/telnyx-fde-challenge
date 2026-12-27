@@ -84,7 +84,7 @@ export interface PendingCaseFile {
   summary: string;
   tracking_number: string | null; // verified parcel in this conversation, if any
   trace_url: string;
-  attempts: number; // completed alarm attempts so far
+  attempts: number; // completed hand-off attempts by the CallSession; the CaseWriter counts its put attempts separately
 }
 
 export interface CaseFile {

@@ -1,14 +1,15 @@
 // CallSession actor: per-conversation state — which parcel this call has
 // verified, and the (single) escalation ticket, if any. The conversation id
 // (from the MCP request's params._meta.telnyx_conversation_id) is the actor
-// name, so verification can never be forged by the model.
+// name, so verification can never be forged by the model. The case-file
+// outbox lives here too: the pending entry is stored with the ticket and the
+// alarm hands it to the ticket's CaseWriter (spec 31) — the slow
+// object-storage put never runs on this actor.
 
 import { StatefulActor } from "@telnyx/edge-runtime";
 import type { AlarmInfo } from "@telnyx/edge-runtime";
 import { randomBytes } from "node:crypto";
 import {
-  buildCaseFile,
-  caseFileKey,
   caseFileNextSchedule,
   CASE_FILE_TEXT_MAX,
   type PendingCaseFile,
@@ -191,10 +192,11 @@ export class CallSession extends StatefulActor {
   // One ticket per conversation: repeating the call returns the same id.
   // Creating the ticket also stores the pending case file in the SAME write
   // (the outbox entry for spec 26) and sets an alarm for now; the alarm
-  // later writes the object to the bucket. The caller never waits for
-  // object storage here, and a storage outage never fails a ticket: if the
-  // alarm cannot be scheduled the file is logged as failed, and the ticket
-  // itself is already durable.
+  // hands the entry to the ticket's CaseWriter, whose own alarm writes the
+  // object to the bucket (spec 31). The caller never waits for object
+  // storage here, and a storage outage never fails a ticket: if the alarm
+  // cannot be scheduled the file is logged as failed, and the ticket itself
+  // is already durable.
   async ensureTicket(
     now: number,
     caseFile: { reason: string; summary: string; trace_url: string },
@@ -235,8 +237,8 @@ export class CallSession extends StatefulActor {
     return { ticket_id: ticketId, created: true };
   }
 
-  // Schedule the outbox alarm for now; a failure is logged and never fails
-  // the ticket (a later call re-arms a stranded entry).
+  // Schedule the outbox hand-off alarm for now; a failure is logged and
+  // never fails the ticket (a later call re-arms a stranded entry).
   private async armCaseFileAlarm(ticketId: string, now: number): Promise<void> {
     try {
       await this.ctx.storage.setAlarm(now);
@@ -252,32 +254,22 @@ export class CallSession extends StatefulActor {
     }
   }
 
-  // The outbox: write the pending case file to the bucket, clear the entry
-  // on success, retry with backoff (5 s, 30 s, 2 min, then every 10 min, at
-  // most 24 h from creation) on failure, and log it as given up past that.
-  // One storage span is recorded per attempt — success and failure alike —
-  // without any of the file's content (spec 25 rules).
+  // The outbox hand-off (spec 31): hand the pending case file to the
+  // ticket's CaseWriter — the instance named by the ticket id — and clear
+  // the entry when that is acknowledged. A failed hand-off is retried with
+  // the same backoff as the put itself (5 s, 30 s, 2 min, then every 10 min,
+  // at most 24 h from creation), after which the entry is cleared and the
+  // giving-up is logged. The slow object-storage put itself lives in the
+  // CaseWriter, so this conversation's own actor is never held up by the
+  // bucket.
   //
-  // After the storage wait the state is read again, and only the pending
-  // entry is changed, and only if it still belongs to this ticket: a write
-  // from another method of this actor that landed during the wait (a
-  // verification, a ticket) must survive. Does the platform document that
-  // methods of one actor can interleave during a wait? No — the opposite:
-  // the execution model page (developers.telnyx.com/docs/edge-compute/
-  // stateful-actors/concepts/execution-model.md, guarantee 2) documents
-  // "One call at a time — no concurrency inside an instance. One thread per
-  // instance runs each method to completion before the next starts. `await`
-  // yields the thread, but the next call still won't start until your
-  // method returns.", and the alarms page
-  // (developers.telnyx.com/docs/edge-compute/stateful-actors/alarms.md)
-  // adds that the handler "inherits the same single-threaded dispatch
-  // guarantee as any other method. You don't need a lock around the state
-  // the alarm touches." So per the docs this interleaving cannot happen;
-  // the re-read below is defence in depth against a dispatch that does not
-  // keep that promise (and the re-check the alarms page itself demands:
-  // "Plan for the handler to run more than once ... re-check state in
-  // `storage` before applying effects"), not an observed behaviour.
-  async alarm(alarmInfo: AlarmInfo): Promise<void> {
+  // After the enqueue wait the state is read again, and only the pending
+  // entry is changed, and only if it still belongs to this ticket — the
+  // defence in depth and the re-check the alarms page asks for ("Plan for
+  // the handler to run more than once ... re-check state in `storage`
+  // before applying effects"). The enqueue RPC can also queue behind the
+  // writer's own in-flight alarm, so the wait here is not always instant.
+  async alarm(_alarmInfo: AlarmInfo): Promise<void> {
     const started = Date.now();
     const state = await this.load(started);
     const pending = state.pending_case_file;
@@ -287,13 +279,18 @@ export class CallSession extends StatefulActor {
       await this.ctx.storage.deleteAlarm();
       return;
     }
-    const putOutcome = await this.putCaseFile(pending);
-    const durationMs = Date.now() - started;
+    let acked: { enqueued: true } | null = null;
+    let enqueueError: unknown = null;
+    try {
+      acked = await this.env.CASE_WRITER.idFromName(pending.ticket_id).enqueue(pending);
+    } catch (err) {
+      enqueueError = err;
+    }
     const fresh = await this.load(started);
     const freshPending = fresh.pending_case_file;
     const sameTicket =
       freshPending !== null && freshPending.ticket_id === pending.ticket_id;
-    if (putOutcome.outcome === "ok") {
+    if (acked !== null) {
       if (sameTicket) {
         await this.ctx.storage.put(SESSION_STATE_KEY, {
           ...fresh,
@@ -301,17 +298,10 @@ export class CallSession extends StatefulActor {
         });
         await this.ctx.storage.deleteAlarm();
       }
-      logLine("info", "case_file", {
-        request_id: null,
-        trace_id: this.ctx.id,
-        ticket_id: pending.ticket_id,
-        outcome: "ok",
-        retry: alarmInfo.isRetry,
-        duration_ms: durationMs,
-      });
       return;
     }
     const schedule = caseFileNextSchedule(pending.created_at, pending.attempts, started);
+    const durationMs = Date.now() - started;
     if ("giveUp" in schedule) {
       if (sameTicket) {
         await this.ctx.storage.put(SESSION_STATE_KEY, {
@@ -320,14 +310,14 @@ export class CallSession extends StatefulActor {
         });
         await this.ctx.storage.deleteAlarm();
       }
-      logLine("error", "case_file_gave_up", {
+      logLine("error", "case_file_handoff_gave_up", {
         request_id: null,
         trace_id: this.ctx.id,
         ticket_id: pending.ticket_id,
         outcome: "error",
         attempts: pending.attempts + 1,
         age_ms: started - pending.created_at,
-        error: putOutcome.error,
+        error: errorMessage(enqueueError),
         duration_ms: durationMs,
       });
       return;
@@ -339,59 +329,16 @@ export class CallSession extends StatefulActor {
       });
       await this.ctx.storage.setAlarm(schedule.retryAt);
     }
-    logLine("error", "case_file_retry", {
+    logLine("error", "case_file_handoff_retry", {
       request_id: null,
       trace_id: this.ctx.id,
       ticket_id: pending.ticket_id,
       outcome: "error",
       attempts: pending.attempts + 1,
       next_retry_ms: schedule.retryAt - started,
-      error: putOutcome.error,
+      error: errorMessage(enqueueError),
       duration_ms: durationMs,
     });
-  }
-
-  // One attempt to write the object, then the storage span for it — success
-  // or failure — recorded on this conversation's CallSession. Recording
-  // never changes or fails the attempt's outcome, so a span-write failure
-  // cannot cause a second write of the object.
-  private async putCaseFile(
-    pending: PendingCaseFile,
-  ): Promise<{ outcome: "ok" | "error"; error: string | null }> {
-    const putStart = Date.now();
-    const key = caseFileKey(pending.ticket_id);
-    const body = JSON.stringify(buildCaseFile(pending));
-    let outcome: "ok" | "error";
-    let error: string | null = null;
-    try {
-      await this.env.CASE_FILES.put(key, body, {
-        httpMetadata: { contentType: "application/json" },
-      });
-      outcome = "ok";
-    } catch (err) {
-      outcome = "error";
-      error = errorMessage(err);
-    }
-    const putMs = Date.now() - putStart;
-    try {
-      // The alarm has no HTTP request behind it; an empty request_id marks
-      // that in the span (the span whitelist keeps request_id a string).
-      // The span carries a fixed code: the trace page is public, so the raw
-      // storage error (which can name the bucket) stays in the log line.
-      await this.recordSpan({
-        at: putStart,
-        hop: "storage",
-        name: "case_file",
-        request_id: "",
-        outcome,
-        reason: outcome === "ok" ? null : "storage_error",
-        duration_ms: putMs,
-        deps: [{ dep: "CASE_FILES.put", ms: putMs, outcome }],
-      });
-    } catch {
-      // even the span write failing must not break the retry schedule
-    }
-    return { outcome, error };
   }
 
   // Spans live under their own storage key so a conversation's trace can

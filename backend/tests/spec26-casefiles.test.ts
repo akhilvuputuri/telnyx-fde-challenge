@@ -1,11 +1,13 @@
 // Spec 26: a case file in object storage for every ticket. The outbox lives
 // in the CallSession: ensureTicket stores the pending case file in the same
-// write as the ticket id and sets an alarm for now; the alarm writes
+// write as the ticket id and sets an alarm for now; the alarm hands the entry
+// to the ticket's CaseWriter (spec 31), whose own alarm writes
 // cases/<ticket_id>.json, clears the entry on success, and retries with
 // backoff (5 s, 30 s, 2 min, then every 10 min, at most 24 h) before it
 // gives up. The caller never waits for storage, and a storage outage never
 // fails a ticket; one conversation holds at most one ticket and one stored
-// file.
+// file. Tests here deliver both alarms: the CallSession hand-off and the
+// CaseWriter put.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -93,15 +95,24 @@ test("a verified parcel is carried into the pending case file", async () => {
   assert.equal(deps.sessionState(conversationId)!.pending_case_file!.tracking_number, "MP1002");
 });
 
-// ---- 2. the alarm: write the file, clear the entry --------------------------
+// ---- 2. the hand-off, then the writer's put: write the file, clear the entry
 
-test("the alarm writes the case file and clears the pending entry", async () => {
+test("the hand-off clears the session entry, then the writer alarm writes the case file", async () => {
   const capture = captureLogs();
   const deps = makeFakeDeps();
   const conversationId = testUuid("conv-s26-alarm");
   try {
     const ticketId = await createTicket(deps, conversationId);
+
+    // The hand-off: the session entry moves to the ticket's CaseWriter.
     await deps.deliverSessionAlarm(conversationId);
+    assert.equal(deps.sessionState(conversationId)!.pending_case_file, null);
+    assert.equal(deps.sessionAlarmAt(conversationId), null);
+    assert.ok(deps.writerState(ticketId)!.pending !== null);
+    assert.ok(deps.writerAlarmAt(ticketId) !== null);
+
+    // The writer's alarm does the put.
+    await deps.deliverWriterAlarm(ticketId);
 
     const stored = deps.caseObject(`cases/${ticketId}.json`);
     assert.ok(stored !== null);
@@ -131,6 +142,7 @@ test("the alarm writes the case file and clears the pending entry", async () => 
     assert.equal(state!.pending_case_file, null);
     assert.equal(state!.ticket_id, ticketId); // the ticket is untouched
     assert.equal(deps.sessionAlarmAt(conversationId), null);
+    assert.equal(deps.writerAlarmAt(ticketId), null);
 
     const lines = capture.lines.filter((l) => l.event === "case_file");
     assert.equal(lines.length, 1);
@@ -141,11 +153,12 @@ test("the alarm writes the case file and clears the pending entry", async () => 
   }
 });
 
-test("the alarm records a storage span on success, without any file content", async () => {
+test("the writer records a storage span on success, without any file content", async () => {
   const deps = makeFakeDeps();
   const conversationId = testUuid("conv-s26-span-ok");
-  await createTicket(deps, conversationId);
+  const ticketId = await createTicket(deps, conversationId);
   await deps.deliverSessionAlarm(conversationId);
+  await deps.deliverWriterAlarm(ticketId);
 
   const spans = deps.traceSpans(conversationId);
   assert.ok(spans !== null);
@@ -164,20 +177,21 @@ test("the alarm records a storage span on success, without any file content", as
 
 // ---- 3. a storage outage: keep, retry with backoff --------------------------
 
-test("a failed write keeps the entry and retries with backoff, then succeeds", async () => {
+test("a failed write keeps the writer entry and retries with backoff, then succeeds", async () => {
   const deps = makeFakeDeps();
   const conversationId = testUuid("conv-s26-retry");
   const ticketId = await createTicket(deps, conversationId);
+  await deps.deliverSessionAlarm(conversationId); // hand-off: the writer holds the entry
 
   deps.failCaseFilePuts(1);
-  await deps.deliverSessionAlarm(conversationId);
+  await deps.deliverWriterAlarm(ticketId);
 
-  // Kept, with one failed attempt counted, and a retry scheduled soon.
-  const pending = deps.sessionState(conversationId)!.pending_case_file;
+  // Kept in the writer, with one failed attempt counted, and a retry scheduled soon.
+  const pending = deps.writerState(ticketId)!.pending;
   assert.ok(pending !== null);
   assert.equal(pending!.ticket_id, ticketId);
-  assert.equal(pending!.attempts, 1);
-  const retryAt = deps.sessionAlarmAt(conversationId);
+  assert.equal(deps.writerState(ticketId)!.attempts, 1);
+  const retryAt = deps.writerAlarmAt(ticketId);
   assert.ok(retryAt !== null);
   assert.ok(retryAt! > Date.now() + 4_500, `retry too soon: ${retryAt}`);
   assert.ok(retryAt! < Date.now() + 5_500, `retry too late: ${retryAt}`);
@@ -190,12 +204,13 @@ test("a failed write keeps the entry and retries with backoff, then succeeds", a
   ]);
 
   // The retry lands: one object, the entry cleared, the ticket intact.
-  await deps.deliverSessionAlarm(conversationId);
+  await deps.deliverWriterAlarm(ticketId);
   const puts = deps.caseFilePuts();
   assert.equal(puts.length, 1);
   assert.equal(puts[0]!.key, `cases/${ticketId}.json`);
-  assert.equal(deps.sessionState(conversationId)!.pending_case_file, null);
-  assert.equal(deps.sessionAlarmAt(conversationId), null);
+  assert.equal(deps.writerState(ticketId)!.pending, null);
+  assert.equal(deps.writerAlarmAt(ticketId), null);
+  assert.equal(deps.sessionState(conversationId)!.ticket_id, ticketId);
 });
 
 // ---- 4. one ticket, one file: no double write ------------------------------
@@ -207,57 +222,59 @@ test("repeating the call makes no second ticket and no rewrite of the stored fil
     reason: "r1",
     summary: "s1",
   });
+  const ticketId = first.ticket_id as string;
   const second = await callTool(toolCtx(deps, { conversationId }), "create_escalation_ticket", {
     reason: "r2",
     summary: "s2",
   });
   assert.equal(second.ok, true);
   assert.equal(second.created, false);
-  assert.equal(second.ticket_id, first.ticket_id);
+  assert.equal(second.ticket_id, ticketId);
 
   await deps.deliverSessionAlarm(conversationId);
+  await deps.deliverWriterAlarm(ticketId);
   assert.equal(deps.caseFilePuts().length, 1);
 
-  // Delivering the alarm again (the runtime may retry) changes nothing:
-  // the entry is gone, so nothing is written and no alarm is left armed.
+  // Delivering the alarms again (the runtime may retry) changes nothing:
+  // the entries are gone, so nothing is written and no alarm is left armed.
   await deps.deliverSessionAlarm(conversationId);
+  await deps.deliverWriterAlarm(ticketId);
   assert.equal(deps.caseFilePuts().length, 1);
   assert.equal(deps.sessionAlarmAt(conversationId), null);
+  assert.equal(deps.writerAlarmAt(ticketId), null);
 
   // And a repeat of the call still returns the same id.
   const third = await callTool(toolCtx(deps, { conversationId }), "create_escalation_ticket", {
     reason: "r3",
     summary: "s3",
   });
-  assert.equal(third.ticket_id, first.ticket_id);
+  assert.equal(third.ticket_id, ticketId);
   assert.equal(deps.caseFilePuts().length, 1);
 });
 
 // ---- 5. giving up after 24 h ------------------------------------------------
 
-test("after 24 h of failures the alarm logs it as given up and stops retrying", async () => {
+test("after 24 h of failures the writer logs it as given up and stops retrying", async () => {
   const capture = captureLogs();
   const deps = makeFakeDeps();
   const conversationId = testUuid("conv-s26-giveup");
   try {
     const ticketId = await createTicket(deps, conversationId);
+    await deps.deliverSessionAlarm(conversationId); // the writer holds the entry
 
-    // Age the pending entry past the 24 h window.
-    const state = deps.sessionState(conversationId)!;
-    await deps.putSessionState(conversationId, {
+    // Age the writer's pending entry past the 24 h window.
+    const state = deps.writerState(ticketId)!;
+    await deps.putWriterState(ticketId, {
       ...state,
-      pending_case_file: {
-        ...state.pending_case_file!,
-        created_at: Date.now() - CASE_FILE_MAX_AGE_MS - MIN,
-      },
+      pending: { ...state.pending!, created_at: Date.now() - CASE_FILE_MAX_AGE_MS - MIN },
     });
 
     deps.failCaseFilePuts(1);
-    await deps.deliverSessionAlarm(conversationId);
+    await deps.deliverWriterAlarm(ticketId);
 
     assert.equal(deps.caseFilePuts().length, 0); // never written
-    assert.equal(deps.sessionState(conversationId)!.pending_case_file, null);
-    assert.equal(deps.sessionAlarmAt(conversationId), null); // no retry left
+    assert.equal(deps.writerState(ticketId)!.pending, null);
+    assert.equal(deps.writerAlarmAt(ticketId), null); // no retry left
     assert.equal(deps.sessionState(conversationId)!.ticket_id, ticketId);
 
     const givenUp = capture.lines.filter((l) => l.event === "case_file_gave_up");
@@ -294,19 +311,24 @@ test("a retry that would land past 24 h after creation is not scheduled", () => 
   assert.deepEqual(schedule, { retryAt: createdAt + CASE_FILE_MAX_AGE_MS - 1 });
 });
 
-// ---- spec 30, item 1: the alarm must not erase a verification that lands
+// ---- spec 30, item 1: the span/alarm must not erase a verification that lands
 // during its storage wait -----------------------------------------------
+// (Since spec 31 the wait belongs to the ticket's CaseWriter, so the
+// session is free the whole time — the lost-update scenario is gone by
+// construction; the tests keep guarding it.)
 
-// Runs one alarm delivery with the fake bucket's put parked, records a
+// Runs one writer-alarm delivery with the fake bucket's put parked, records a
 // verification while it is parked, then settles the parked put with
 // `settle` ("release" = success, "fail" = failure) and returns the state.
 async function alarmWithInterleavedVerify(
   deps: Deps,
   conversationId: string,
+  ticketId: string,
   settle: "release" | "fail",
 ): Promise<void> {
+  await deps.deliverSessionAlarm(conversationId); // hand-off to the writer
   deps.caseBucket.holdNextPuts = 1;
-  const alarmRun = deps.deliverSessionAlarm(conversationId);
+  const putRun = deps.deliverWriterAlarm(ticketId);
   const verified = await callTool(toolCtx(deps, { conversationId }), "verify_caller", {
     tracking_number: "MP1002",
     postcode: "529776",
@@ -314,40 +336,42 @@ async function alarmWithInterleavedVerify(
   assert.equal(verified.verified, "yes");
   if (settle === "release") deps.caseBucket.releasePuts();
   else deps.caseBucket.failPuts();
-  await alarmRun;
+  await putRun;
 }
 
 test("spec 30: a verification recorded while the case-file put is pending survives a successful alarm", async () => {
   const deps = makeFakeDeps();
   const conversationId = testUuid("conv-s30-lost-ok");
-  await createTicket(deps, conversationId);
+  const ticketId = await createTicket(deps, conversationId);
 
-  await alarmWithInterleavedVerify(deps, conversationId, "release");
+  await alarmWithInterleavedVerify(deps, conversationId, ticketId, "release");
 
   const state = deps.sessionState(conversationId)!;
   assert.equal(state.verified_parcel, "MP1002"); // not erased
   assert.equal(state.ticket_id !== null, true);
-  assert.equal(state.pending_case_file, null); // delivered once
+  assert.equal(state.pending_case_file, null); // handed off
   assert.equal(deps.caseFilePuts().length, 1);
 });
 
 test("spec 30: a verification recorded while the case-file put is pending survives a retrying alarm", async () => {
   const deps = makeFakeDeps();
   const conversationId = testUuid("conv-s30-lost-retry");
-  await createTicket(deps, conversationId);
+  const ticketId = await createTicket(deps, conversationId);
 
-  await alarmWithInterleavedVerify(deps, conversationId, "fail");
+  await alarmWithInterleavedVerify(deps, conversationId, ticketId, "fail");
 
   const state = deps.sessionState(conversationId)!;
   assert.equal(state.verified_parcel, "MP1002"); // not erased
-  assert.equal(state.pending_case_file !== null, true); // still queued
-  assert.equal(state.pending_case_file!.attempts, 1);
-  const retryAt = deps.sessionAlarmAt(conversationId);
+  assert.equal(state.pending_case_file, null); // already handed off
+  const writerPending = deps.writerState(ticketId)!.pending;
+  assert.ok(writerPending !== null);
+  assert.equal(deps.writerState(ticketId)!.attempts, 1);
+  const retryAt = deps.writerAlarmAt(ticketId);
   assert.ok(retryAt !== null);
   assert.ok(retryAt! > Date.now() + 4_500 && retryAt! < Date.now() + 5_500);
 
   // The retry lands and the verification is still there.
-  await deps.deliverSessionAlarm(conversationId);
+  await deps.deliverWriterAlarm(ticketId);
   const after = deps.sessionState(conversationId)!;
   assert.equal(after.verified_parcel, "MP1002");
   assert.equal(after.pending_case_file, null);
@@ -359,22 +383,21 @@ test("spec 30: a verification recorded while the case-file put is pending surviv
   const deps = makeFakeDeps();
   const conversationId = testUuid("conv-s30-lost-giveup");
   const ticketId = await createTicket(deps, conversationId);
-  const state0 = deps.sessionState(conversationId)!;
-  await deps.putSessionState(conversationId, {
+  await deps.deliverSessionAlarm(conversationId); // the writer holds the entry
+  const state0 = deps.writerState(ticketId)!;
+  await deps.putWriterState(ticketId, {
     ...state0,
-    pending_case_file: {
-      ...state0.pending_case_file!,
-      created_at: Date.now() - CASE_FILE_MAX_AGE_MS - MIN,
-    },
+    pending: { ...state0.pending!, created_at: Date.now() - CASE_FILE_MAX_AGE_MS - MIN },
   });
 
-  await alarmWithInterleavedVerify(deps, conversationId, "fail");
+  await alarmWithInterleavedVerify(deps, conversationId, ticketId, "fail");
 
   const state = deps.sessionState(conversationId)!;
   assert.equal(state.verified_parcel, "MP1002"); // not erased
-  assert.equal(state.pending_case_file, null); // given up, entry cleared
+  assert.equal(state.pending_case_file, null); // handed off earlier
   assert.equal(state.ticket_id, ticketId);
   assert.equal(deps.caseFilePuts().length, 0);
+  assert.equal(deps.writerState(ticketId)!.pending, null); // given up, entry cleared
   assert.equal(capture.lines.filter((l) => l.event === "case_file_gave_up").length, 1);
   capture.restore();
 });
@@ -385,10 +408,11 @@ test("spec 30: a failed case-file write spans the fixed code storage_error, mess
   const capture = captureLogs();
   const deps = makeFakeDeps();
   const conversationId = testUuid("conv-s30-span");
-  await createTicket(deps, conversationId);
+  const ticketId = await createTicket(deps, conversationId);
+  await deps.deliverSessionAlarm(conversationId); // hand-off
   // The fake's failure message names the bucket, like a real S3 error would.
   deps.caseBucket.failNextPuts = 1;
-  await deps.deliverSessionAlarm(conversationId);
+  await deps.deliverWriterAlarm(ticketId);
 
   const spans = deps.traceSpans(conversationId)!;
   const span = spans.at(-1)!;
@@ -406,6 +430,7 @@ test("spec 30: a failed case-file write spans the fixed code storage_error, mess
   const retryLogs = capture.lines.filter((l) => l.event === "case_file_retry");
   assert.equal(retryLogs.length, 1);
   assert.match(String(retryLogs[0]!.error), /merlion-parcel-casefiles-a8fbb8bc/);
+  assert.equal(retryLogs[0]!.trace_id, conversationId);
   capture.restore();
 });
 
@@ -438,10 +463,12 @@ test("spec 30: a repeated call re-arms the alarm when the case file is still pen
     "parcel delayed twice",
   );
 
-  // And the alarm delivers the file.
+  // And the hand-off delivers the entry to the writer, which stores the file.
   await deps.deliverSessionAlarm(conversationId);
+  await deps.deliverWriterAlarm(ticketId);
   assert.equal(deps.caseFilePuts().length, 1);
   assert.equal(deps.sessionState(conversationId)!.pending_case_file, null);
+  assert.equal(deps.writerState(ticketId)!.pending, null);
   assert.equal(deps.sessionState(conversationId)!.ticket_id, ticketId);
   capture.restore();
 });
@@ -449,17 +476,18 @@ test("spec 30: a repeated call re-arms the alarm when the case file is still pen
 test("spec 30: a repeated call does not disturb an armed retry alarm", async () => {
   const deps = makeFakeDeps();
   const conversationId = testUuid("conv-s30-rearm");
-  await createTicket(deps, conversationId);
+  const ticketId = await createTicket(deps, conversationId);
+  await deps.deliverSessionAlarm(conversationId); // hand-off: the writer holds the entry
   deps.caseBucket.failNextPuts = 1;
-  await deps.deliverSessionAlarm(conversationId); // failed -> retry armed
-  const retryAt = deps.sessionAlarmAt(conversationId);
+  await deps.deliverWriterAlarm(ticketId); // failed -> writer retry armed
+  const retryAt = deps.writerAlarmAt(ticketId);
   assert.ok(retryAt !== null);
 
   await callTool(toolCtx(deps, { conversationId }), "create_escalation_ticket", {
     reason: "again",
     summary: "again",
   });
-  // The retry alarm stands (not reset to now).
-  assert.equal(deps.sessionAlarmAt(conversationId), retryAt);
+  // The writer's retry alarm stands (not reset to now).
+  assert.equal(deps.writerAlarmAt(ticketId), retryAt);
   assert.equal(deps.caseFilePuts().length, 0);
 });
