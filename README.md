@@ -42,6 +42,7 @@ Live right now (checked for this README):
 | Hotline backend | `https://parcel-hotline-a8fbb8bc-9.telnyxcompute.com` — [`/health/deep`](https://parcel-hotline-a8fbb8bc-9.telnyxcompute.com/health/deep), [`/metrics.json`](https://parcel-hotline-a8fbb8bc-9.telnyxcompute.com/metrics.json) |
 | Watchdog status page | `https://parcel-watchdog-eebcedfb-3.telnyxcompute.com` — [`/status.json`](https://parcel-watchdog-eebcedfb-3.telnyxcompute.com/status.json) |
 | Call trace (read-only reference) | `https://parcel-trace-0889694a-f.telnyxcompute.com` — `/trace/<conversation id>` renders one call's spans |
+| Talk to it in a browser | [`/call`](https://parcel-hotline-a8fbb8bc-9.telnyxcompute.com/call) — the Telnyx browser widget, reaching the same assistant over the same `phone_call` channel |
 | Phone number | Pending with Telnyx: this account may only order Singapore numbers, which need company registration papers. Nine browser voice calls stand in for it, see [known limits](#known-limits) |
 
 ```bash
@@ -447,6 +448,12 @@ to this scheme — files, dates and order unchanged.
 
 - **The parcels are fictional.** Six hardcoded seeds (`backend/src/seed.ts`); the
   service says so in its opening notice.
+- **Browser calls are open to anyone with the link.** `GET /call` serves the
+  Telnyx widget, and the main assistant's `supports_unauthenticated_web_calls`
+  is on: anyone with the page can start a call that spends the account's
+  credit, though every call still ends at the 900-second limit. Switching it
+  off means removing the flag from `assistant/config.ts` and redeploying. The
+  phone number is still pending (next bullet).
 - **The telephone dial path is not yet tested.** There is no number yet:
   Telnyx limits Trial and Paid accounts to local numbers of the account's own country, and a
   Singapore number needs company registration papers. A Trial account also accepts calls

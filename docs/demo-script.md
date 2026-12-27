@@ -24,7 +24,7 @@ demo parcel.)
 
 ### 0:30-2:30 — Happy path call, with its trace page open
 
-Dial the hotline (number pending; until then, start a browser call). As soon as the call connects, take the newest
+Dial the hotline (number pending; until then, open `https://parcel-hotline-a8fbb8bc-9.telnyxcompute.com/call` and start a browser call there). As soon as the call connects, take the newest
 conversation id from the hotline logs and open the trace page for it:
 
 ```bash

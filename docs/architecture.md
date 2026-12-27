@@ -26,7 +26,7 @@ flowchart TB
     direction TB
     wh["POST /webhook/variables<br>Ed25519 signature, timestamps within 5 minutes"]
     mcp["POST /mcp<br>Streamable HTTP MCP, JSON responses, no session<br>bearer MCP_TOKEN, constant-time compare"]
-    health["GET /health, GET /health/deep<br>GET /metrics.json"]
+    health["GET /health, GET /health/deep<br>GET /metrics.json<br>GET /call (browser call page)"]
     subgraph state["Stateful Actors + KV"]
       direction TB
       parcel["Parcel actor<br>(one per tracking number)<br>status, slot, failure count, 15 min lock"]
