@@ -4,7 +4,12 @@ This repo is a Telnyx take-home: a voice AI assistant backed by Telnyx Edge Comp
 (Functions, KV, Stateful Actors) and a custom MCP server.
 
 - Language: TypeScript, strict mode. Keep dependencies minimal.
-- Work only inside this repository. Do not commit, push, or delete deployed functions.
+- Work only inside this repository. Do not push or delete deployed functions.
+- Commit as you go, so the history is an audit trail: one logical change per commit, tests with the code they cover, and
+  the tests passing at every commit. Stage files by name (never `git add -A`), and look at `git diff --cached` first.
+  Message: a short imperative subject, then why, then the spec number, then this last line, naming the model you run as:
+  `Generated-By: telnyx/zai-org/<model> via OpenCode`
+- Never rewrite history or discard work: no amend, rebase, reset, stash, checkout or restore. Fix mistakes in a new commit.
 - Never print, log, or write API keys or secrets to any file.
 - Logging: one JSON object per line on stdout, with at least
   `ts`, `level`, `event`, `request_id`, and `duration_ms` where it applies.

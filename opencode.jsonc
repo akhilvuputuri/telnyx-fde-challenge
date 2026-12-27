@@ -22,7 +22,16 @@
       "sudo *": "deny",
       "rm -rf *": "deny",
       "git push*": "deny",
-      "git reset --hard*": "deny",
+      // The history is the audit trail: the model may add commits, never rewrite them or discard work.
+      "git reset*": "deny",
+      "git commit --amend*": "deny",
+      "git rebase*": "deny",
+      "git stash*": "deny",
+      "git checkout*": "deny",
+      "git restore*": "deny",
+      "git clean*": "deny",
+      "git filter-branch*": "deny",
+      "git config*": "deny",
       "telnyx-edge delete-func*": "deny",
       "telnyx-edge secrets *": "deny",
       "telnyx-edge auth *": "deny"
