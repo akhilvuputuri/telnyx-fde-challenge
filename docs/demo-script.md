@@ -353,6 +353,6 @@ both and made the ticket on the turn the problem was
     exercised repeatedly: 15 scripted scenarios per round (reschedule and
     isolation run twice), real tool traffic visible in `/metrics.json`
     (`mcp:verify_caller`, `mcp:hold_slot`, `mcp:confirm_reschedule`, tickets). Unit
-    coverage: 208 backend, 98 assistant, 62 watchdog, 14 trace tests. Everything
+    coverage: 208 backend, 119 assistant, 62 watchdog, 14 trace tests. Everything
     that was never run is listed plainly in `backend/FINDINGS.md`, not glossed
     over.

@@ -466,3 +466,13 @@ Reading the graph for the same kind of gap then found one more missing
 route: the two verification steps had no edge to `n_goodbye`, so a caller
 who declined after a failed verification could not end the call (spec 38).
 `validate.ts` now refuses a prompt node without its exits.
+The live chat round with spec 38 released passed 17 of 18: scenario 16
+(wrong postcode, then goodbye) and scenario 15 both passed. The failure was
+scenario 14 again, this time with the hand-over a turn late: the caller
+asked for a person on the first turn, the assistant said it was passing
+them to the care desk, and the conversation was still on the main assistant
+after that turn. Scenario 14 has now failed in two of the three rounds
+since spec 36, in two different ways, on a step neither spec 37 nor spec 38
+changed. Both are the chat channel's separate edge judging (see
+[platform-notes.md](platform-notes.md)); three rounds are too few to say
+whether its rate has changed, and it has not been seen on a voice call.

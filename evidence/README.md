@@ -4,7 +4,7 @@
 `opencode export`, one file per session, named after its spec in `specs/`. Follow-up specs 13, 15 and 18 continued the
 sessions of 12, 14 and 17; specs 28, 29 and 30 continued those of 25, 27 and 26, and spec 35 that of 34. Secrets, the author's name and IP addresses, and local paths were removed; nothing else was edited.
 
-Assistant messages by model, as recorded: GLM-5.3 961, GLM-5.3-Flash 1,729, GLM-5.2 75, all through the `telnyx` provider.
+Assistant messages by model, as recorded: GLM-5.3 961, GLM-5.3-Flash 1,879, GLM-5.2 75, all through the `telnyx` provider.
 
 ## What it cost
 
@@ -20,3 +20,5 @@ The voice hand-over work (specs 33 to 35, GLM-5.3-Flash) took it from $9.70 to $
 rounds and the replays described in `docs/debugging-story.md`.
 
 The browser call page (spec 36, GLM-5.3-Flash) took the balance from $7.18 to $7.06, including the release.
+
+The second-parcel fix and the exit rule (specs 37 and 38, GLM-5.3-Flash) took the balance from $7.05 to $6.15, including three live chat rounds and one browser voice call.
