@@ -18,8 +18,8 @@ This page is the short list, in plain sentences.
   hand-over, one early goodbye) and scenario 7 once — 3 of the 60 runs. The
   hand-over itself was confirmed on two browser voice calls on 27 December
   2026, the same two recorded calls replayed with specs 33 to 35 live: the
-  care desk took over on both (saying it is not a person, making the ticket
-  on the turn the problem was described) and both calls ended by themselves —
+  care desk took over on both and made the ticket on the turn the problem
+  was described, and both calls ended by themselves —
   two calls is a check, not a rate.
 - **Storage bindings reach inside a Stateful Actor's `alarm()`.** The docs show
   `[storage.cloudstorage.*]` bindings used from function code (`env.<BINDING>`
@@ -71,7 +71,7 @@ This page is the short list, in plain sentences.
   are limited to local numbers of the account's own country, and a Singapore
   number needs company registration papers; a Trial account also accepts calls
   only from its own verified number. So the dialled path is untested — the browser
-  voice calls (five earlier ones and the two-call hand-over retest) on Telnyx's
+  voice calls (five earlier ones, two that exposed the hand-over bug and the two-call retest) on Telnyx's
   `phone_call` channel are the closest evidence.
 - **The hand-over is silent for about 8 s.** On the retest's two voice calls,
   7.5 and 8.2 s passed from the end of the caller's request until the care desk

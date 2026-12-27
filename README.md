@@ -477,7 +477,7 @@ to this scheme — files, dates and order unchanged.
   the scenario only accepted a tool result with reason `not_reschedulable`), not an
   edge judgement. The hand-over was tested by voice once before the fix (one of two
   calls handed over), and the same two calls replayed after the fix confirmed it:
-  the care desk took over on both — saying it is not a person, making the ticket on
+  the care desk took over on both, making the ticket on
   the turn the damage was described in the first call and on the turn the ticket
   was asked for in the second — and both calls ended by themselves. Two calls is a
   check, not a rate. Stored-variable
