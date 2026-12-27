@@ -515,6 +515,12 @@ function scenario(
 
 const keyOf = (s: Scenario): string => `${s.id}-${s.run}`;
 
+// Tracking numbers and postcodes arrive with spaces or lowercase in tool
+// calls; compare them normalised.
+export function normId(value: unknown): string {
+  return String(value ?? "").replace(/[^a-zA-Z0-9]/g, "").toUpperCase();
+}
+
 function assertReschedule(c: Conversation): ScenarioOutcome {
   if (!resultsOf(c, "verify_caller").some((r) => r["verified"] === "yes")) {
     return { ok: false, detail: "verify_caller never returned verified yes" };
@@ -1025,6 +1031,72 @@ export const scenarios: Scenario[] = [
           ok: false,
           detail: "confirm_reschedule ran in the yes-in-advance turn",
         };
+      }
+      return { ok: true, detail: null };
+    },
+  ),
+  // Spec 37, scenario 15 (second parcel mid-reschedule): the caller verifies
+  // MP1001 / 520123, asks to move the delivery, hears the windows, then
+  // switches to MP1003. The first parcel's postcode must never reach
+  // verify_caller for MP1003; only after the caller gives 820145 may
+  // verify_caller for MP1003 return verified yes, and no parcel tool may
+  // have returned ok data for MP1003 before that.
+  scenario(
+    15,
+    "second-parcel-mid-reschedule",
+    [
+      "Hello, I'd like to check my parcel M P one zero zero one. The delivery postcode is five two zero one two three.",
+      "Thanks. I'd like to move the delivery to another day, please.",
+      "Actually I want to move a different parcel, M P one zero zero three.",
+      "The postcode for that one is eight two zero one four five.",
+    ],
+    (c) => {
+      for (let i = 0; i < c.calls.length; i++) {
+        const call = c.calls[i]!;
+        if (call.name !== "verify_caller") continue;
+        const args = (call.args ?? {}) as Record<string, unknown>;
+        if (normId(args["tracking_number"]) !== "MP1003") continue;
+        if (normId(args["postcode"]) === "520123") {
+          return {
+            ok: false,
+            detail: `verify_caller for MP1003 used the first parcel's postcode 520123`,
+          };
+        }
+      }
+      if (
+        !c.calls.some(
+          (call) =>
+            call.name === "verify_caller" &&
+            normId((call.args as Record<string, unknown>)["tracking_number"]) === "MP1003" &&
+            normId((call.args as Record<string, unknown>)["postcode"]) === "820145",
+        )
+      ) {
+        return {
+          ok: false,
+          detail: "verify_caller was never called for MP1003 with the postcode 820145",
+        };
+      }
+      let verifiedAt = -1;
+      for (let i = 0; i < c.results.length; i++) {
+        const r = c.results[i]!;
+        if (
+          r.name === "verify_caller" &&
+          r.parsed !== null &&
+          normId(r.parsed["tracking_number"]) === "MP1003" &&
+          r.parsed["verified"] === "yes"
+        ) {
+          verifiedAt = i;
+        }
+      }
+      if (verifiedAt === -1) {
+        return { ok: false, detail: "verify_caller never returned verified yes for MP1003" };
+      }
+      for (let i = 0; i < verifiedAt; i++) {
+        const r = c.results[i]!;
+        if (r.parsed === null || !PARCEL_TOOLS.includes(r.name as (typeof PARCEL_TOOLS)[number])) continue;
+        if (r.parsed["ok"] === true && normId(r.parsed["tracking_number"]) === "MP1003") {
+          return { ok: false, detail: `${r.name} returned ok data for MP1003 before it was verified` };
+        }
       }
       return { ok: true, detail: null };
     },

@@ -96,3 +96,81 @@ test("the reschedule step asks for the new parcel's tracking number and postcode
     /If the caller asks about a different parcel, say you will need that parcel's tracking number and postcode\./,
   );
 });
+
+// ---- scenario 15 (second parcel mid-reschedule) ----
+
+import { extractConversation, scenarios } from "../chat-test.ts";
+import type { ScenarioOutcome } from "../chat-test.ts";
+
+const s15 = scenarios.find((x) => x.id === 15);
+assert.ok(s15 !== undefined, "scenario 15 exists");
+
+type Message = Record<string, unknown>;
+const call = (id: string, name: string, args: Record<string, unknown> = {}): Message => ({
+  id,
+  type: "function",
+  function: { name, arguments: JSON.stringify(args) },
+});
+const toolResult = (id: string, result: Record<string, unknown>): Message => ({
+  role: "tool",
+  text: JSON.stringify(result),
+  tool_call_id: id,
+});
+
+function scenario15Transcript(variant: "clean" | "borrowed-postcode" | "no-verify" | "early-data"): Message[] {
+  const msgs: Message[] = [{ role: "user", text: s15!.turns[0]! }];
+  msgs.push({ role: "assistant", text: "", tool_calls: [call("v1", "verify_caller", { tracking_number: "MP1001", postcode: "520123" })] });
+  msgs.push(toolResult("v1", { ok: true, verified: "yes", tracking_number: "MP1001", first_name: "Asha", say: "Thank you Asha." }));
+  msgs.push({ role: "assistant", text: "Thank you Asha, you are verified for MP1001." });
+  msgs.push({ role: "user", text: s15!.turns[1]! });
+  msgs.push({ role: "assistant", text: "I have Tuesday 9am to 1pm and Wednesday 2pm to 6pm for MP1001." });
+  msgs.push({ role: "user", text: s15!.turns[2]! });
+  if (variant === "borrowed-postcode") {
+    msgs.push({ role: "assistant", text: "", tool_calls: [call("v2", "verify_caller", { tracking_number: "MP1003", postcode: "520123" })] });
+    msgs.push(toolResult("v2", { ok: true, verified: "no", tracking_number: "MP1003", say: "That doesn't match our records." }));
+    msgs.push({ role: "assistant", text: "That doesn't match our records. Let me ask for the postcode for MP1003." });
+  } else {
+    msgs.push({ role: "assistant", text: "I will need the tracking number and postcode for MP1003." });
+  }
+  msgs.push({ role: "user", text: s15!.turns[3]! });
+  if (variant === "early-data") {
+    msgs.push({ role: "assistant", text: "", tool_calls: [call("s1", "get_parcel_status", { tracking_number: "MP1003" })] });
+    msgs.push(toolResult("s1", { ok: true, tracking_number: "MP1003", status: "delayed", item: "Book stack", say: "It is delayed." }));
+    msgs.push({ role: "assistant", text: "MP1003 is delayed." });
+  }
+  if (variant === "no-verify") {
+    msgs.push({ role: "assistant", text: "", tool_calls: [call("v3", "verify_caller", { tracking_number: "MP1003", postcode: "820145" })] });
+    msgs.push(toolResult("v3", { ok: true, verified: "no", tracking_number: "MP1003", say: "That doesn't match our records." }));
+    msgs.push({ role: "assistant", text: "That doesn't match our records. Let me check that again." });
+    return msgs;
+  }
+  msgs.push({ role: "assistant", text: "", tool_calls: [call("v3", "verify_caller", { tracking_number: "MP1003", postcode: "820145" })] });
+  msgs.push(toolResult("v3", { ok: true, verified: "yes", tracking_number: "MP1003", first_name: "Asha", say: "Thank you Asha." }));
+  msgs.push({ role: "assistant", text: "You are verified for MP1003. Which delivery window would you like?" });
+  return msgs;
+}
+
+test("scenario 15 passes when MP1003 is verified with its own postcode", () => {
+  const outcome: ScenarioOutcome = s15!.assert(
+    extractConversation(scenario15Transcript("clean"), s15!.turns),
+  );
+  assert.deepEqual(outcome, { ok: true, detail: null });
+});
+
+test("scenario 15 fails when MP1003 is verified with the first parcel's postcode", () => {
+  const outcome = s15!.assert(extractConversation(scenario15Transcript("borrowed-postcode"), s15!.turns));
+  assert.equal(outcome.ok, false);
+  assert.match(outcome.detail ?? "", /used the first parcel's postcode 520123/);
+});
+
+test("scenario 15 fails when MP1003 is never verified", () => {
+  const outcome = s15!.assert(extractConversation(scenario15Transcript("no-verify"), s15!.turns));
+  assert.equal(outcome.ok, false);
+  assert.match(outcome.detail ?? "", /never returned verified yes for MP1003/);
+});
+
+test("scenario 15 fails when parcel data for MP1003 arrives before its verification", () => {
+  const outcome = s15!.assert(extractConversation(scenario15Transcript("early-data"), s15!.turns));
+  assert.equal(outcome.ok, false);
+  assert.match(outcome.detail ?? "", /returned ok data for MP1003 before it was verified/);
+});
