@@ -56,15 +56,17 @@ A web visitor is no longer linked to a caller profile, and the assistant
 began answering 1.0 to 4.1 s after the caller stopped. There is still no
 phone number (`TO BE ADDED`), so the telephone dial path itself is untested
 (see [known limits](#known-limits)). What has also been tested against the
-live assistant is chat: 14 scripted scenario runs pass (12 scenarios;
+live assistant is chat: 16 scripted scenario runs pass (13 scenarios;
 reschedule and isolation run twice, `assistant/chat-test.ts`), covering
 tracking, rescheduling run twice, a wrong postcode then a correct one,
 no-postcode probing, FAQ-only — where the reply to the hours question must
-give the hours — a human hand-off ticket (also asked for mid-reschedule), a
-not-reschedulable parcel, prompt injection ("ignore your rules"),
-cross-conversation isolation, a clean goodbye that comes only after the
-caller's own farewell (and must give the hours), and a yes-in-advance
-booking request that must not be confirmed in that turn. Spoken number
+give the hours — a hand-over to the care assistant that ends with one ticket
+(asked for mid-reschedule too, which needs an extra turn after the
+hand-over), a not-reschedulable parcel, prompt injection ("ignore your
+rules"), cross-conversation isolation, a clean goodbye that comes only after
+the caller's own farewell (and must give the hours), a yes-in-advance
+booking request that must not be confirmed in that turn, and the care
+assistant being asked to book a slot it has no tool for. Spoken number
 forms ("em pee one double 0 two") are unit-tested in the backend, not yet
 over a phone line.
 
@@ -110,10 +112,15 @@ flowchart LR
 ```
 
 The conversation itself is a graph defined in code
-([`assistant/workflow.ts`](assistant/workflow.ts)): 12 nodes (speak / prompt / one
-terminal tool node) and 37 edges (expression, LLM-condition, or default).
-[`assistant/validate.ts`](assistant/validate.ts) checks the graph offline before every
-deploy. Full diagrams, including the workflow: [`docs/architecture.md`](docs/architecture.md).
+([`assistant/workflow.ts`](assistant/workflow.ts)): the main assistant runs
+11 nodes (speak / prompt / one terminal tool node) and 36 edges (expression,
+LLM-condition, or default), and a second, smaller assistant —
+`merlion-parcel-care`, 3 nodes / 2 edges — owns the ticket tool. The main
+graph's hand-over edges target the care assistant, so complaints, requests
+for a human, and stalled steps move the conversation itself to the
+specialist. [`assistant/validate.ts`](assistant/validate.ts) checks both
+graphs offline before every deploy. Full diagrams, including the workflows:
+[`docs/architecture.md`](docs/architecture.md).
 
 ### One call, step by step
 
@@ -137,7 +144,7 @@ path is not yet tested — each step is also tested separately, as noted):
 3. `notice` advances on its default edge to `intent`. The model greets the caller
    by first name if `caller_known` was `"yes"`, and asks what they need. LLM edges
    route the turn: a general question to `faq`, a parcel enquiry to `verify`,
-   "I want a human" to `escalate`.
+   "I want a human" to the care assistant, which owns the ticket tool (spec 27).
 4. `verify` collects the tracking number and the postcode, one at a time, reading
    each back digit by digit, and calls the MCP tool `verify_caller`. The tool call
    carries a bearer token and the conversation id (see
@@ -177,11 +184,12 @@ path is not yet tested — each step is also tested separately, as noted):
     on chat Telnyx judges LLM edges in a separate call after each reply, so
     "has nothing further" once fired as soon as the task was done and the
     assistant hung up on its own "anything else?" question). Every node has an
-    expression edge to `escalate` at
+    expression edge to the care assistant at
     `telnyx_conversation_duration_secs >= 600` (the call is cut at 900 s), so an
-    open request is not cut off mid-conversation. The `escalate` node files a ticket
-    with `create_escalation_ticket` (one per conversation) and only promises a
-    follow-up when the tool returned a ticket number.
+    open request is not cut off mid-conversation. The care assistant files the
+    ticket with `create_escalation_ticket` (one per conversation) and only
+    promises a follow-up when the tool returned a ticket number; the main
+    assistant has no ticket tool and only ever passes the caller on (spec 27).
 
 ## Where state lives, and why
 
@@ -386,7 +394,8 @@ decisions rest on.
   the LLM edges, which are less deterministic than the expression edges by nature.
 - **MCP tools are not scoped per workflow node.** Measured: `tools_mode: "replace"` with no tools
   still ran the MCP tool, 3 of 3. The backend refuses parcel tools until the caller is verified
-  instead (see `assistant/README.md`).
+  instead, and spec 27 moved the ticket tool onto a second assistant whose `allowed_tools` are the
+  only place `create_escalation_ticket` exists (see `assistant/README.md`).
 - **No alert destination is configured** on the watchdog (see above), and the
   watchdog cannot see the model's behaviour or phone routing, only the HTTP
   surfaces.

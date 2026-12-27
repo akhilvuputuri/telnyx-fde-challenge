@@ -15,9 +15,10 @@ flowchart TB
 
   subgraph platform["Telnyx assistant platform"]
     direction TB
-    flow["assistant merlion-parcel-hotline<br>model GLM-5.3-Flash, telephony enabled<br>conversation flow: 12 nodes / 37 edges"]
+    flow["assistant merlion-parcel-hotline<br>model GLM-5.3-Flash, telephony enabled<br>conversation flow: 11 nodes / 36 edges<br>allowed_tools: the five parcel tools, no ticket tool"]
+    careflow(["assistant merlion-parcel-care<br>model GLM-5.3, voice Telnyx.Bayan.Amanda<br>flow: c_care / c_goodbye / c_hangup<br>allowed_tools: create_escalation_ticket, get_parcel_status"])
     dynvars["dynamic_variables defaults<br>assistant-side, identical to the webhook's safe defaults"]
-    mcpclient["MCP client merlion-parcel-mcp<br>extra_meta hotline_conversation_id, hotline_call_control_id, hotline_end_user_target"]
+    mcpclient["MCP client merlion-parcel-mcp (both assistants)<br>extra_meta hotline_conversation_id, hotline_call_control_id, hotline_end_user_target"]
   end
 
   subgraph hotline["Edge Compute function parcel-hotline"]
@@ -46,8 +47,10 @@ flowchart TB
   secs["Org secrets<br>MCP_TOKEN, TELNYX_PUBLIC_KEY<br>(injected at deploy time)"]
 
   caller -->|"dials the hotline number"| flow
+  flow -->|"complaint, ticket, human, timeout: hand-over edge<br>same conversation id, care assistant takes over"| careflow
   flow -->|"signed dynamic-variables request, 3 s timeout"| wh
   flow -->|"MCP tools/call, conversation id arrives via extra_meta in _meta"| mcp
+  careflow -->|"MCP tools/call, same conversation id"| mcp
   wh --> cprofile
   wh --> kv
   mcp --> parcel
@@ -66,6 +69,14 @@ flowchart TB
 
 Notes on the component diagram:
 
+- Two assistants run the same hotline: `merlion-parcel-hotline` handles the
+  parcel journeys and may not create tickets, while `merlion-parcel-care`
+  owns the ticket tool. The main assistant's hand-over edges target the care
+  assistant directly — measured (spec 27): an edge target of type `assistant`
+  moves the conversation, the conversation id stays the same, and the
+  conversation's `metadata.assistant_id` becomes the care assistant — so the
+  caller keeps their conversation and each assistant's `allowed_tools` hold
+  where the model can be trusted to stay in its lane.
 - The assistant attaches two things to every conversation: its assistant-level
   `dynamic_variables` (identical to the webhook's safe defaults, so a webhook
   timeout changes nothing) and the MCP server settings. `extra_meta` is the
@@ -136,7 +147,7 @@ sequenceDiagram
     A->>C: confirms the new window, asks if anything else is needed
     C->>A: "That's all, thank you"
     A->>A: goodbye speak node, then default edge to the shared hangup tool
-    A-->>C: call ends (time_limit_secs 900, every open step funnels to escalate at 600)
+    A-->>C: call ends (time_limit_secs 900, every open step hands over to the care assistant at 600)
 ```
 
 The expression edges (`verified == "yes"`, `verified == "locked"`,
@@ -146,12 +157,14 @@ cases instead; their conditions are pinned to the exact fragment of the latest
 `verify_caller` result, because the model once took a locked edge after a result
 that was not a lock (see [debugging-story.md](debugging-story.md)).
 
-## Workflow diagram
+## Workflow diagrams
 
 The conversation flow exactly as built by `buildNodes()` / `buildEdges()` in
-`assistant/workflow.ts`: 12 nodes, 37 edges, start at `notice`. Edge kinds:
-`expr` = deterministic comparison checked by the platform, `llm` = natural-language
-condition judged by the model, `default` = unconditional.
+`assistant/workflow.ts`: main 11 nodes / 36 edges, start at `notice`.
+Edge kinds: `expr` = deterministic comparison checked by the platform,
+`llm` = natural-language condition judged by the model, `default` =
+unconditional. The hand-over edges (bold below) target the care assistant —
+the conversation itself moves, keeping its id.
 
 ```mermaid
 flowchart TD
@@ -164,48 +177,64 @@ flowchart TD
   reschedule["reschedule (prompt)<br>list, hold, confirm"]
   reschedoff["resched_off (speak)"]
   locked["locked (speak)"]
-  escalate["escalate (prompt)<br>create_escalation_ticket"]
   goodbye["goodbye (speak)"]
   hangup["hangup (tool)"]
+  care(["care assistant merlion-parcel-care"])
 
   notice -->|"default"| intent
   intent -->|"expr: verified == yes"| service
   intent -->|"expr: verified == locked"| locked
-  intent -->|"expr: duration >= 600 s"| escalate
+  intent -->|"expr: duration >= 600 s"| care
   intent -->|"llm: general question"| faq
   intent -->|"llm: wants a parcel"| verify
-  intent -->|"llm: asks for a human"| escalate
+  intent -->|"llm: asks for a human"| care
   intent -->|"llm: done"| goodbye
-  faq -->|"expr: duration >= 600 s"| escalate
+  faq -->|"expr: duration >= 600 s"| care
   faq -->|"llm: asks about a parcel"| verifyother
-  faq -->|"llm: asks for a human"| escalate
+  faq -->|"llm: asks for a human"| care
   faq -->|"llm: done"| goodbye
   verify -->|"expr: verified == yes"| service
   verify -->|"expr: verified == locked"| locked
-  verify -->|"expr: duration >= 600 s"| escalate
+  verify -->|"expr: duration >= 600 s"| care
   verify -->|"llm: latest result says verified yes"| service
   verify -->|"llm: latest result says verified locked"| locked
-  verify -->|"llm: asks for a human"| escalate
-  verifyother -->|"expr: duration >= 600 s"| escalate
+  verify -->|"llm: asks for a human"| care
+  verifyother -->|"expr: duration >= 600 s"| care
   verifyother -->|"llm: latest result says verified yes"| service
   verifyother -->|"llm: latest result says verified locked"| locked
-  verifyother -->|"llm: asks for a human"| escalate
-  service -->|"expr: duration >= 600 s"| escalate
+  verifyother -->|"llm: asks for a human"| care
+  service -->|"expr: duration >= 600 s"| care
   service -->|"llm: wants to reschedule"| reschedule
   service -->|"llm: general question"| faq
   service -->|"llm: another parcel"| verifyother
-  service -->|"llm: asks for a human"| escalate
+  service -->|"llm: asks for a human"| care
   service -->|"llm: done"| goodbye
   reschedule -->|"expr: reschedule_enabled == no"| reschedoff
-  reschedule -->|"expr: duration >= 600 s"| escalate
+  reschedule -->|"expr: duration >= 600 s"| care
   reschedule -->|"llm: back to status / booking done"| service
-  reschedule -->|"llm: asks for a human"| escalate
+  reschedule -->|"llm: asks for a human"| care
   reschedule -->|"llm: done"| goodbye
-  reschedoff -->|"default"| escalate
-  locked -->|"default"| escalate
+  reschedoff -->|"default"| care
+  locked -->|"default"| care
   goodbye -->|"default"| hangup
-  escalate -->|"llm: done"| goodbye
 ```
+
+And the care assistant's own flow once the hand-over lands:
+
+```mermaid
+flowchart TD
+  ccare["c_care (prompt)<br>do not greet again; one-line problem; create_escalation_ticket"] -->|"llm: caller is done"| cgoodbye["c_goodbye (speak)"]
+  cgoodbye -->|"default"| changup["c_hangup (tool, terminal)"]
+```
+
+Why the hand-over goes to a second assistant, in short (full reasoning in
+[`assistant/README.md`](../assistant/README.md)): MCP tools attach per
+assistant and cannot be scoped per node, so the ticket tool lives with a
+specialist. The care assistant runs a slower model (a complaint needs a good
+summary more than speed) and its own voice, so the caller hears the care
+desk pick up; the conversation id survives the move, so the backend's
+CallSession — keyed by conversation id — carries the caller's verification
+across.
 
 Why the graph is safe, in three points (full reasoning in
 [`assistant/README.md`](../assistant/README.md)):
@@ -229,3 +258,7 @@ Why the graph is safe, in three points (full reasoning in
 3. **The base instructions never tell the model to avoid tools**, because on
    calls every LLM edge *is* offered to the model as a tool — forbidding tools
    would silently stop routing.
+4. **The main assistant has no ticket tool to misuse** (spec 27): its
+   `allowed_tools` leave out `create_escalation_ticket`, so its instructions
+   can only promise to pass the caller on — the care assistant creates the
+   ticket and holds the no-false-promise rule about the ticket number.
