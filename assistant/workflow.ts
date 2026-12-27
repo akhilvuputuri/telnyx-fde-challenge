@@ -431,6 +431,16 @@ export function buildEdges(careAssistantId: string): FlowEdge[] {
     varEqEdge("e_resched_off_expr", N.reschedule, "reschedule_enabled", "no", N.resched_off),
     careTimeoutEdge("e_reschedule_care_timeout", N.reschedule, ESCALATE_AFTER_SECS, careAssistantId),
     assistantEdge("e_reschedule_care", N.reschedule, { type: "llm", prompt: isHuman }, careAssistantId),
+    // Spec 37: mid-reschedule the caller can switch to a different parcel.
+    // Declared before e_reschedule_service so "wants a different parcel"
+    // wins over "wants to go back to this parcel's status" when both could
+    // be read as true (same condition text as e_service_verify_other).
+    llmEdge(
+      "e_reschedule_verify_other",
+      N.reschedule,
+      "The caller wants to ask about a different parcel (another tracking number).",
+      N.verify_other,
+    ),
     llmEdge(
       "e_reschedule_service",
       N.reschedule,
