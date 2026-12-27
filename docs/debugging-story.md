@@ -246,10 +246,15 @@ version wrote that file inside the caller's own actor.
 
 ### Symptom
 
-Four live tickets on 27 December 2026, each timed from a browser in Singapore: the tool call
-after `create_escalation_ticket` took 3,379, 1,751, 1,743 and 1,741 ms — when an ordinary tool call on this
-backend runs in tens of milliseconds. Every unit test passed the whole time; the delay existed only in the
-live actor's serialised dispatch, which no fake reproduces.
+Four live tickets on 27 December 2026, each timed by a script calling the MCP
+endpoint from Singapore: the tool call after `create_escalation_ticket` took
+3,379, 1,751, 1,743 and 1,741 ms. These are client round trips; the same
+client's tool calls that had nothing queued took about 0.4 to 0.5 s, so the call
+after the ticket was six to eight times slower. Every unit test passed the whole
+time; the delay existed only in the live actor's serialised dispatch, which no
+fake reproduces. (The 77 ms quoted below is a server-side figure for
+`create_escalation_ticket` itself — a different measure than these round trips,
+not to be compared with them.)
 
 ### What the trace showed
 
@@ -262,8 +267,7 @@ was queued behind one object-storage upload.
 An actor runs one method at a time — an alarm included. The alarm that wrote the case file belonged to the
 conversation's own `CallSession` actor, so while the bucket put ran, everything the caller did next on that
 conversation queued behind it, and the next tool call's own span write waited its full 250 ms cap before
-being dropped. Nothing was wrong with storage; the work was in the wrong actor. Before the change
-`create_escalation_ticket` itself took 77 ms on the server — the delay landed on the call after it.
+being dropped. Nothing was wrong with storage; the work was in the wrong actor.
 
 ### The fix not taken
 
@@ -289,9 +293,10 @@ The review of the split found two more bugs before release, each fixed with a fa
   acknowledges only once it holds the entry AND its alarm is armed; a failed arm reaches the session, which
   keeps the entry and retries with the same backoff.
 - *A two-actor deadlock.* On a redelivered hand-off the writer awaited its span write into the session —
-  which was itself waiting for the writer's `enqueue` — a cycle only the 30-second method timeout would
-  break. The span write is started, its rejection handled, and the alarm moves on; losing a span is allowed
-  and never causes a second write.
+  which was itself waiting for the writer's `enqueue` — a cycle that only the platform's method timeout
+  would break; the Stateful Actors API reference, under "Dispatch Rules", gives methods a wall-clock
+  budget of 30 s by default, failing with `ActorMethodTimeoutError`. The span write is started, its
+  rejection handled, and the alarm moves on; losing a span is allowed and never causes a second write.
 
 ### After
 
