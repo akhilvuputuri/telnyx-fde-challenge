@@ -81,7 +81,9 @@ flowchart LR
   caller["Caller on a phone"]
 
   subgraph telnyx["Telnyx assistant platform"]
-    assistant["assistant merlion-parcel-hotline<br>GLM-5.3-Flash, conversation flow<br>12 nodes / 37 edges, all as code"]
+    assistant["assistant merlion-parcel-hotline<br>GLM-5.3-Flash, conversation flow<br>11 nodes / 36 edges, all as code"]
+    care["assistant merlion-parcel-care<br>GLM-5.3, owns the ticket tool<br>hand-over keeps the conversation id"]
+    assistant -->|"complaint, human, timeout"| care
   end
 
   subgraph hotline["Edge Compute function parcel-hotline"]
@@ -102,6 +104,7 @@ flowchart LR
   caller -->|dials| assistant
   assistant -->|"signed dynamic-variables request (3 s timeout)"| wh
   assistant -->|"MCP tools/call, conversation id in _meta"| mcp
+  care -->|"MCP tools/call, same conversation id"| mcp
   wh --> actors
   wh --> kv
   mcp --> actors
