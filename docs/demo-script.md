@@ -270,7 +270,7 @@ For a technical audience, with the README as the backdrop:
    through OpenCode from `specs/`; reviews, live testing and small corrections
    with Claude Code directed by the candidate. Tests: 200 backend, 79 assistant,
    62 watchdog, 14 trace unit tests, plus live chat rounds of the 15-run suite
-   (60 runs after the last assistant change, 3 LLM-edge misjudgements) and five
+   (60 runs after the spec-29 wording change, 3 LLM-edge misjudgements) and five
    browser voice calls.
    Known limits: fictional
    data, phone dial path untested, LLM edges misjudged 3 times in 60 live chat

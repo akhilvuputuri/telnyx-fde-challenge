@@ -14,7 +14,7 @@ This page is the short list, in plain sentences.
   before every deploy. Live: the main assistant cannot create a ticket because
   the tool is not on its list, the care desk owns `create_escalation_ticket`,
   and what held in every round is the tool scoping — scenario 13 asks the care desk to book a
-  slot, and in all four rounds after the last assistant change no booking tool ran. The LLM
+  slot, and in all four rounds after the spec-29 wording change no booking tool ran. The LLM
   edge judging is what misfired: scenario 10 failed twice (one late
   hand-over, one early goodbye) and scenario 7 once — 3 of the 60 runs.
 - **Storage bindings reach inside a Stateful Actor's `alarm()`.** The docs show
@@ -48,7 +48,7 @@ This page is the short list, in plain sentences.
   the hand-over edge waited on a reply that ended in a question (spec 29). (The
   opening-hours failure of spec 24 had a different cause: the company facts
   lived only in the FAQ step's prompt, so the intent step could not answer
-  them.) After the last assistant change the judging chose wrong in 3 of 60
+  them.) After the spec-29 wording change the judging chose wrong in 3 of 60
   live runs — 2 early goodbyes and 1 hand-over a turn late (rounds 15/15,
   15/15, 14/15, 13/15). On calls the same edges are offered to the model as
   transition tools inside the reply turn.

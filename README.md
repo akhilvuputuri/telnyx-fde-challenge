@@ -24,7 +24,7 @@ this is where each lives, whether it is live, and how it was tested.
 
 | Stretch goal | Where in the code | Live | How it was tested |
 |---|---|---|---|
-| Multi-assistant routing | [`assistant/workflow.ts`](assistant/workflow.ts) — every hand-over edge (complaint, human, ticket, timeout) targets the care assistant; [`assistant/config.ts`](assistant/config.ts) and [`assistant/deploy.ts`](assistant/deploy.ts) define and deploy `merlion-parcel-care` first | Yes — both assistants are on the Telnyx assistant platform; the hand-over was measured: the conversation id stays the same and `metadata.assistant_id` becomes the care assistant | Live chat: scenarios 6, 10, 13 and 14 assert the hand-over in every round (16 runs per round; 60 live runs after the last assistant change — 3 LLM-edge misjudgements, see [known limits](#known-limits)). `assistant/tests/spec27.test.ts` checks both graphs offline |
+| Multi-assistant routing | [`assistant/workflow.ts`](assistant/workflow.ts) — every hand-over edge (complaint, human, ticket, timeout) targets the care assistant; [`assistant/config.ts`](assistant/config.ts) and [`assistant/deploy.ts`](assistant/deploy.ts) define and deploy `merlion-parcel-care` first | Yes — both assistants are on the Telnyx assistant platform; the hand-over was measured: the conversation id stays the same and `metadata.assistant_id` becomes the care assistant | Live chat: scenarios 6, 10, 13 and 14 assert the hand-over in every round (16 runs per round; 60 live runs that followed the spec-29 wording change — 3 LLM-edge misjudgements, see [known limits](#known-limits)). `assistant/tests/spec27.test.ts` checks both graphs offline |
 | Variable-comparison edges | `assistant/workflow.ts`: `verified == "yes"`, `verified == "locked"`, `reschedule_enabled == "no"`, `telnyx_conversation_duration_secs >= 600` | Yes — on live voice calls `flow_transitions` showed `n_intent -> n_service` by the expression edge | Measured on the voice calls (spec 23); unit tests in `assistant/tests/spec23.test.ts`; chat runs the LLM edges the expression edges mirror (chat has no stored variables) |
 | Actor alarms | `backend/src/actors/`: `DeliverySlot` (releases expired 3-minute holds), `CallSession` (hands the case file from its outbox), `CaseWriter` (writes it with backoff, gives up at 24 h); `watchdog/src`: `Watch` (arms every 20 s) | Yes — the watchdog has ticked every 20 s since 26 Dec ([status page](https://parcel-watchdog-eebcedfb-3.telnyxcompute.com/status.json)); case files land through the alarm | Unit tests: `hold-expiry.test.ts`, `spec26-casefiles.test.ts`, `spec31-case-writer.test.ts`, the watchdog suite. Live: the watchdog drill (detected in 35 s, tool named) and four case files written through the alarm on 27 Dec |
 | KV feature flags | [`backend/src/flags.ts`](backend/src/flags.ts) — KV key `flags/v1` in namespace `parcel-hotline-kv`, cached 60 s, served stale up to 10 min with a background refresh | Yes — [hotline](https://parcel-hotline-a8fbb8bc-9.telnyxcompute.com/health/deep) | Unit tests: `flag-budget.test.ts`, `spec21-flag-gate.test.ts`. Live chat with the flag off: 3 of 3 callers were told rescheduling was unavailable and got a ticket (spec 21 — before the care desk existed) |
@@ -85,7 +85,7 @@ rules"), cross-conversation isolation, a clean goodbye that comes only after
 the caller's own farewell (and must give the hours), a yes-in-advance
 booking request that must not be confirmed in that turn, and the care
 assistant being asked to book a slot it has no tool for. In 60 live runs
-after the last assistant change (four rounds of that suite) the LLM edge
+after the spec-29 wording change (four rounds of that suite) the LLM edge
 judging chose wrong 3 times — see [known limits](#known-limits). Spoken
 number forms ("em pee one double 0 two") are unit-tested in the backend, not
 yet over a phone line.
@@ -462,7 +462,7 @@ to this scheme — files, dates and order unchanged.
   Only an actual dial into a phone number is unmeasured.
 - **The goodbye and hand-over edges are LLM-judged, and the model is not perfect.**
   Over chat, Telnyx judges LLM edges in a separate call after each reply, and after
-  the last assistant change it chose wrong in 3 of 60 live runs (2 early goodbyes,
+  the spec-29 wording change it chose wrong in 3 of 60 live runs (2 early goodbyes,
   1 hand-over a turn late; the four rounds were 15/15, 15/15, 14/15, 13/15 — 57 of
   60). The early goodbye was not seen in the five browser voice calls, which were
   all before the care desk existed; the hand-over itself has not been tested by

@@ -12,7 +12,7 @@ locally installed dev tool the typecheck reuses is
 - `validate.ts` — offline checks for both graphs; runs before every deploy.
 - `deploy.ts` — idempotent deploy (secret → MCP server → hangup tool → care assistant → main assistant) or `--dry-run`; importable, with an injectable fetch for tests.
 - `chat-test.ts` — scripted chat conversations with tool-level assertions; each turn goes to the assistant the conversation is on.
- - `tests/` — `node:test` suites: deploys against a stubbed API, the chat-test pairing rules, the spec-14 hardening (tightened verify_caller LLM edges, isolation scenario), the spec-15 rules (hotline_* extra_meta names, reserved-key validation, no follow-up promises), the spec-21 rules (the shared human/ticket condition, the reschedule node's care offer, scenario 10), the spec-22 rules (the caller's-own-farewell goodbye condition, the early-goodbye rule, scenario 11), the spec-23 rules (the verified expression edges out of intent, the booking rules, scenario 12), the spec-24 rules (one COMPANY_FACTS source, the hours-reply helper, scenarios 5 and 11 must give the hours), the spec-27 rules (the care assistant and flow, the hand-over edges, tool scoping across the two assistants, the chat-test care checks, scenarios 6/10/13), and the spec-33 rules (the hand-over names the routing option, the care desk makes the ticket at once without posing as human, scenario 14).
+- `tests/` — `node:test` suites: deploys against a stubbed API, the chat-test pairing rules, the spec-14 hardening (tightened verify_caller LLM edges, isolation scenario), the spec-15 rules (hotline_* extra_meta names, reserved-key validation, no follow-up promises), the spec-21 rules (the shared human/ticket condition, the reschedule node's care offer, scenario 10), the spec-22 rules (the caller's-own-farewell goodbye condition, the early-goodbye rule, scenario 11), the spec-23 rules (the verified expression edges out of intent, the booking rules, scenario 12), the spec-24 rules (one COMPANY_FACTS source, the hours-reply helper, scenarios 5 and 11 must give the hours), the spec-27 rules (the care assistant and flow, the hand-over edges, tool scoping across the two assistants, the chat-test care checks, scenarios 6/10/13), and the spec-33 rules (the hand-over names the routing option, the care desk makes the ticket at once without posing as human, scenario 14).
 
 ```mermaid
 flowchart TD
@@ -300,21 +300,37 @@ call-shaped: on calls an LLM edge is a tool (`transition__<edge id>`) the
 model must select in the same turn as its reply, and Telnyx warns that
 instructions can suppress that selection ("LLM conditions" in the workflow
 docs); the spec-29 rule said "nothing else" and "the hand-over happens by
-itself", which reads as announce-only. Replaying that moment to
-GLM-5.3-Flash with the same tools, the old wording announced the hand-over
-without selecting the transition in 4 of 132 runs, and the new wording —
-"…and in that same reply select the routing option that hands the caller to
-the care desk. Saying it without selecting it leaves the caller stranded." —
-did so in 0 of 132. Chat judges edges separately after the reply, so no chat
-test can catch this; the wording tests in `tests/spec33.test.ts` are the
-guard. The care desk half is fixed the other way: `c_care` now calls
-`create_escalation_ticket` the moment a problem is described (a tracking
-number is useful but never needed — include it only if it was already given,
-never ask for one first; the `get_parcel_status` lookup is only for a parcel
-the caller already named), its rules say it is an automated assistant that
-never implies being a human, and a caller who asks for a person is told that
-a ticket puts the problem in front of a colleague, then asked what the
-problem is. Chat scenario 14 replays call C end to end.
+itself", which reads as announce-only.
+
+The first corrected wording ("…in that same reply select the routing option
+that hands the caller to the care desk") went live and was not good enough:
+chat rounds scored 15/16 and then 16/16, and the failure (scenario 10) had
+the hand-over land a turn late with — there being no transition tool on
+chat — a `confirm_reschedule` called with the invented slot id "care_desk"
+(the server answered `invalid_slot`). Replaying the live wording with call
+tools, it announced without handing over in 1 of 120. Three wordings were
+then replayed 60 times in each of four cases (call or chat, first ask or
+asking again, always in `n_service`) — these replays are scripted runs over
+the chat API, not calls: live wording call 118/120, chat 111/120 (2 of the 9
+misses called an invented tool); wording B call 120/120, chat 119/120 (1
+invented tool name; no parcel or booking tool was called for the hand-over
+by any wording there); wording C (shorter) call 116/120, chat 120/120.
+Wording B ships: "…and in that same reply call the transition tool for the
+care desk when you have one; saying it without calling it leaves the caller
+stranded. When you have no transition tool, the sentence alone is enough:
+never use a parcel or booking tool to reach the care desk." Chat judges
+edges separately after the reply, so no chat test can catch the call half;
+the wording tests in `tests/spec33.test.ts` are the guard, and scenario 10
+now also fails when a booking tool is called with a slot id no
+`list_delivery_slots` result offered. The care desk half is fixed the other
+way: `c_care` now calls `create_escalation_ticket` the moment a problem is
+described (a tracking number is useful but never needed — include it only if
+it was already given, never ask for one first; the `get_parcel_status`
+lookup is only for a parcel the caller already named), its rules say it is
+an automated assistant that never implies being a human, and a caller who
+asks for a person is told that a ticket puts the problem in front of a
+colleague, then asked what the problem is. Chat scenario 14 replays call C
+end to end.
 
 ## Tool scoping, measured
 
