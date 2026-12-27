@@ -41,7 +41,13 @@ export interface ProfileClient {
 export interface SessionClient {
   recordVerifiedParcel(tracking: string, now: number): Promise<{ recorded: true }>;
   isVerifiedForParcel(tracking: string): Promise<boolean>;
-  ensureTicket(now: number): Promise<{ ticket_id: string; created: boolean }>;
+  // Creates the ticket when this conversation has none and stores the
+  // pending case file (spec 26 outbox) in the same write; repeating the
+  // call returns the same id and never rewrites a stored file.
+  ensureTicket(
+    now: number,
+    caseFile: { reason: string; summary: string; trace_url: string },
+  ): Promise<{ ticket_id: string; created: boolean }>;
   // One span per hop, rebuilt from a whitelist inside the actor (spec 25).
   recordSpan(span: TraceSpan): Promise<{ recorded: true }>;
   // Read-only: the webhook sends this first, in parallel with its lookups,

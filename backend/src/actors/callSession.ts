@@ -4,7 +4,16 @@
 // name, so verification can never be forged by the model.
 
 import { StatefulActor } from "@telnyx/edge-runtime";
+import type { AlarmInfo } from "@telnyx/edge-runtime";
 import { randomBytes } from "node:crypto";
+import {
+  buildCaseFile,
+  caseFileKey,
+  caseFileNextSchedule,
+  CASE_FILE_TEXT_MAX,
+  type PendingCaseFile,
+} from "../casefiles.ts";
+import { logLine, errorMessage } from "../log.ts";
 
 export const SESSION_STATE_KEY = "state";
 
@@ -13,6 +22,7 @@ export interface SessionState {
   verified_parcel: string | null;
   verified_at: number | null;
   ticket_id: string | null;
+  pending_case_file: PendingCaseFile | null;
   created_at: number;
 }
 
@@ -22,6 +32,7 @@ export function emptySession(conversationId: string, now: number): SessionState 
     verified_parcel: null,
     verified_at: null,
     ticket_id: null,
+    pending_case_file: null,
     created_at: now,
   };
 }
@@ -155,8 +166,9 @@ export function applyRecordSpan(spans: TraceSpan[], span: TraceSpan): TraceSpan[
 export class CallSession extends StatefulActor {
   private async load(now: number): Promise<SessionState> {
     const existing = await this.ctx.storage.get<SessionState>(SESSION_STATE_KEY);
-    if (existing !== undefined && existing !== null) return existing;
-    return emptySession(this.ctx.id, now);
+    if (existing === undefined || existing === null) return emptySession(this.ctx.id, now);
+    // Older stored states have no pending_case_file; normalise it to null.
+    return { ...existing, pending_case_file: existing.pending_case_file ?? null };
   }
 
   async recordVerifiedParcel(
@@ -177,17 +189,209 @@ export class CallSession extends StatefulActor {
   }
 
   // One ticket per conversation: repeating the call returns the same id.
-  async ensureTicket(now: number): Promise<{ ticket_id: string; created: boolean }> {
+  // Creating the ticket also stores the pending case file in the SAME write
+  // (the outbox entry for spec 26) and sets an alarm for now; the alarm
+  // later writes the object to the bucket. The caller never waits for
+  // object storage here, and a storage outage never fails a ticket: if the
+  // alarm cannot be scheduled the file is logged as failed, and the ticket
+  // itself is already durable.
+  async ensureTicket(
+    now: number,
+    caseFile: { reason: string; summary: string; trace_url: string },
+  ): Promise<{ ticket_id: string; created: boolean }> {
     const state = await this.load(now);
     if (state.ticket_id !== null) {
+      // No second ticket, and the stored file (if any) is never rewritten.
+      // A failed setAlarm would otherwise strand the entry: the ticket is
+      // stored, nothing retries, and this call returns early — so when the
+      // case file is still pending and no alarm is armed, arm it again.
+      if (state.pending_case_file !== null) {
+        try {
+          const armed = await this.ctx.storage.getAlarm();
+          if (armed === null) await this.armCaseFileAlarm(state.ticket_id, now);
+        } catch {
+          // getAlarm itself failing: the next call can try again
+        }
+      }
       return { ticket_id: state.ticket_id, created: false };
     }
     const ticketId = newTicketId();
+    const pending: PendingCaseFile = {
+      ticket_id: ticketId,
+      created_at: now,
+      conversation_id: this.ctx.id,
+      reason: caseFile.reason.slice(0, CASE_FILE_TEXT_MAX),
+      summary: caseFile.summary.slice(0, CASE_FILE_TEXT_MAX),
+      tracking_number: state.verified_parcel,
+      trace_url: caseFile.trace_url,
+      attempts: 0,
+    };
     await this.ctx.storage.put(SESSION_STATE_KEY, {
       ...state,
       ticket_id: ticketId,
+      pending_case_file: pending,
     });
+    await this.armCaseFileAlarm(ticketId, now);
     return { ticket_id: ticketId, created: true };
+  }
+
+  // Schedule the outbox alarm for now; a failure is logged and never fails
+  // the ticket (a later call re-arms a stranded entry).
+  private async armCaseFileAlarm(ticketId: string, now: number): Promise<void> {
+    try {
+      await this.ctx.storage.setAlarm(now);
+    } catch (err) {
+      logLine("error", "case_file_alarm_failed", {
+        request_id: null,
+        trace_id: this.ctx.id,
+        ticket_id: ticketId,
+        outcome: "error",
+        duration_ms: 0,
+        error: errorMessage(err),
+      });
+    }
+  }
+
+  // The outbox: write the pending case file to the bucket, clear the entry
+  // on success, retry with backoff (5 s, 30 s, 2 min, then every 10 min, at
+  // most 24 h from creation) on failure, and log it as given up past that.
+  // One storage span is recorded per attempt — success and failure alike —
+  // without any of the file's content (spec 25 rules).
+  //
+  // After the storage wait the state is read again, and only the pending
+  // entry is changed, and only if it still belongs to this ticket: a write
+  // from another method of this actor that landed during the wait (a
+  // verification, a ticket) must survive. Does the platform document that
+  // methods of one actor can interleave during a wait? No — the opposite:
+  // the execution model page (developers.telnyx.com/docs/edge-compute/
+  // stateful-actors/concepts/execution-model.md, guarantee 2) documents
+  // "One call at a time — no concurrency inside an instance. One thread per
+  // instance runs each method to completion before the next starts. `await`
+  // yields the thread, but the next call still won't start until your
+  // method returns.", and the alarms page
+  // (developers.telnyx.com/docs/edge-compute/stateful-actors/alarms.md)
+  // adds that the handler "inherits the same single-threaded dispatch
+  // guarantee as any other method. You don't need a lock around the state
+  // the alarm touches." So per the docs this interleaving cannot happen;
+  // the re-read below is defence in depth against a dispatch that does not
+  // keep that promise (and the re-check the alarms page itself demands:
+  // "Plan for the handler to run more than once ... re-check state in
+  // `storage` before applying effects"), not an observed behaviour.
+  async alarm(alarmInfo: AlarmInfo): Promise<void> {
+    const started = Date.now();
+    const state = await this.load(started);
+    const pending = state.pending_case_file;
+    if (pending === null) {
+      // Nothing to deliver (the platform can fire an alarm left from an
+      // earlier revision): make sure no alarm stays armed.
+      await this.ctx.storage.deleteAlarm();
+      return;
+    }
+    const putOutcome = await this.putCaseFile(pending);
+    const durationMs = Date.now() - started;
+    const fresh = await this.load(started);
+    const freshPending = fresh.pending_case_file;
+    const sameTicket =
+      freshPending !== null && freshPending.ticket_id === pending.ticket_id;
+    if (putOutcome.outcome === "ok") {
+      if (sameTicket) {
+        await this.ctx.storage.put(SESSION_STATE_KEY, {
+          ...fresh,
+          pending_case_file: null,
+        });
+        await this.ctx.storage.deleteAlarm();
+      }
+      logLine("info", "case_file", {
+        request_id: null,
+        trace_id: this.ctx.id,
+        ticket_id: pending.ticket_id,
+        outcome: "ok",
+        retry: alarmInfo.isRetry,
+        duration_ms: durationMs,
+      });
+      return;
+    }
+    const schedule = caseFileNextSchedule(pending.created_at, pending.attempts, started);
+    if ("giveUp" in schedule) {
+      if (sameTicket) {
+        await this.ctx.storage.put(SESSION_STATE_KEY, {
+          ...fresh,
+          pending_case_file: null,
+        });
+        await this.ctx.storage.deleteAlarm();
+      }
+      logLine("error", "case_file_gave_up", {
+        request_id: null,
+        trace_id: this.ctx.id,
+        ticket_id: pending.ticket_id,
+        outcome: "error",
+        attempts: pending.attempts + 1,
+        age_ms: started - pending.created_at,
+        error: putOutcome.error,
+        duration_ms: durationMs,
+      });
+      return;
+    }
+    if (sameTicket) {
+      await this.ctx.storage.put(SESSION_STATE_KEY, {
+        ...fresh,
+        pending_case_file: { ...pending, attempts: pending.attempts + 1 },
+      });
+      await this.ctx.storage.setAlarm(schedule.retryAt);
+    }
+    logLine("error", "case_file_retry", {
+      request_id: null,
+      trace_id: this.ctx.id,
+      ticket_id: pending.ticket_id,
+      outcome: "error",
+      attempts: pending.attempts + 1,
+      next_retry_ms: schedule.retryAt - started,
+      error: putOutcome.error,
+      duration_ms: durationMs,
+    });
+  }
+
+  // One attempt to write the object, then the storage span for it — success
+  // or failure — recorded on this conversation's CallSession. Recording
+  // never changes or fails the attempt's outcome, so a span-write failure
+  // cannot cause a second write of the object.
+  private async putCaseFile(
+    pending: PendingCaseFile,
+  ): Promise<{ outcome: "ok" | "error"; error: string | null }> {
+    const putStart = Date.now();
+    const key = caseFileKey(pending.ticket_id);
+    const body = JSON.stringify(buildCaseFile(pending));
+    let outcome: "ok" | "error";
+    let error: string | null = null;
+    try {
+      await this.env.CASE_FILES.put(key, body, {
+        httpMetadata: { contentType: "application/json" },
+      });
+      outcome = "ok";
+    } catch (err) {
+      outcome = "error";
+      error = errorMessage(err);
+    }
+    const putMs = Date.now() - putStart;
+    try {
+      // The alarm has no HTTP request behind it; an empty request_id marks
+      // that in the span (the span whitelist keeps request_id a string).
+      // The span carries a fixed code: the trace page is public, so the raw
+      // storage error (which can name the bucket) stays in the log line.
+      await this.recordSpan({
+        at: putStart,
+        hop: "storage",
+        name: "case_file",
+        request_id: "",
+        outcome,
+        reason: outcome === "ok" ? null : "storage_error",
+        duration_ms: putMs,
+        deps: [{ dep: "CASE_FILES.put", ms: putMs, outcome }],
+      });
+    } catch {
+      // even the span write failing must not break the retry schedule
+    }
+    return { outcome, error };
   }
 
   // Spans live under their own storage key so a conversation's trace can
