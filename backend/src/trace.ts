@@ -15,15 +15,16 @@ export const TRACE_RECORD_BUDGET_MS = 250;
 function dropped(
   traceId: string,
   requestId: string,
-  span: TraceSpan,
+  hop: string | null,
+  name: string | null,
   reason: string,
   durationMs: number,
 ): void {
   logLine("error", "trace_dropped", {
     request_id: requestId,
     trace_id: traceId,
-    hop: span.hop,
-    name: span.name,
+    hop,
+    name,
     outcome: "dropped",
     reason,
     duration_ms: durationMs,
@@ -32,9 +33,11 @@ function dropped(
 
 // The tools path awaits the span write under this cap. A write that would
 // take longer is dropped (it may still land later — the actor call is not
-// cancelled) and logged as trace_dropped.
+// cancelled) and logged as trace_dropped. Nothing from recording may
+// escape: the session lookup, the call and the write are all inside the
+// try, so a synchronous throw is logged like any other failure.
 export async function recordSpanCapped(
-  session: SessionClient,
+  getSession: () => SessionClient,
   span: TraceSpan,
   traceId: string,
   requestId: string,
@@ -42,45 +45,80 @@ export async function recordSpanCapped(
   budgetMs: number = TRACE_RECORD_BUDGET_MS,
 ): Promise<void> {
   const start = now();
-  const raced = await withTimeout(Promise.resolve(session.recordSpan(span)), budgetMs);
-  if (!raced.ok) {
-    dropped(traceId, requestId, span, raced.timedOut ? "timeout" : (raced.error ?? "error"), now() - start);
+  try {
+    const raced = await withTimeout(Promise.resolve(getSession().recordSpan(span)), budgetMs);
+    if (!raced.ok) {
+      dropped(traceId, requestId, span.hop, span.name, raced.timedOut ? "timeout" : (raced.error ?? "error"), now() - start);
+    }
+  } catch (err) {
+    dropped(traceId, requestId, span.hop, span.name, errorMessage(err), now() - start);
   }
 }
 
-// The webhook path opens its span write before its lookups begin: the write
-// promise exists from that moment, and `settle` fires the one recordSpan RPC
-// with the complete span as soon as the answer is built. The webhook never
-// waits for the write past that moment (it does not wait for it at all), and
-// a failed write never counts as degraded.
+// The webhook path opens its span write before its lookups begin. `warm()`
+// sends a real, read-only RPC (`trace()`) at that moment — in parallel with
+// the lookups — so the shared actor is warm before the first tools/call of
+// a live call; `settle(span)` sends the one recordSpan RPC once the answer
+// is built. Neither is waited for past the answer, neither can degrade it,
+// and every rejection is handled: a failure is logged (trace_warm_failed or
+// trace_dropped) and never propagates.
 export interface OpenSpanWrite {
+  warm(): void;
   settle(span: TraceSpan): void;
 }
 
 export function openSpanWrite(
-  session: SessionClient,
+  getSession: () => SessionClient,
   traceId: string,
   requestId: string,
   now: () => number,
 ): OpenSpanWrite {
-  let settleSpan: ((span: TraceSpan) => void) | null = null;
-  const ready = new Promise<TraceSpan>((resolve) => {
-    settleSpan = resolve;
-  });
-  const startedAt = now();
-  const write = ready.then((span) => session.recordSpan(span));
-  void write.then(
-    () => {},
-    (err: unknown) => {
-      // settle() always passes a complete span; the RPC itself failed.
-      ready.then((span) => {
-        dropped(traceId, requestId, span, errorMessage(err), now() - startedAt);
-      });
-    },
-  );
+  let session: SessionClient | null = null;
+  try {
+    session = getSession();
+  } catch (err) {
+    dropped(traceId, requestId, "webhook", null, errorMessage(err), 0);
+  }
   return {
+    warm(): void {
+      if (session === null) return;
+      const startedAt = now();
+      try {
+        void session.trace().then(
+          undefined,
+          (err: unknown) => {
+            logLine("error", "trace_warm_failed", {
+              request_id: requestId,
+              trace_id: traceId,
+              outcome: "error",
+              reason: errorMessage(err),
+              duration_ms: now() - startedAt,
+            });
+          },
+        );
+      } catch (err) {
+        logLine("error", "trace_warm_failed", {
+          request_id: requestId,
+          trace_id: traceId,
+          outcome: "error",
+          reason: errorMessage(err),
+          duration_ms: now() - startedAt,
+        });
+      }
+    },
     settle(span: TraceSpan): void {
-      settleSpan?.(span);
+      if (session === null) return;
+      const startedAt = now();
+      try {
+        void session.recordSpan(span).then(
+          undefined,
+          (err: unknown) => {
+            dropped(traceId, requestId, span.hop, span.name, errorMessage(err), now() - startedAt);
+          },
+        );
+      } catch (err) {
+        dropped(traceId, requestId, span.hop, span.name, errorMessage(err), now() - startedAt);
+      }
     },
   };
 }

@@ -145,15 +145,22 @@ export async function handleVariablesWebhook(
   const digits = payload !== null ? callerPhone(payload.endUserTarget) : "";
 
   // Spec 25: start one span write for the conversation in parallel with the
-  // lookups below — the write promise exists from here, and it also warms
-  // the shared CallSession actor, whose cold start otherwise lands inside
-  // the first verify of a live call. The webhook never waits for the write
-  // past the moment its own answer is ready (it does not wait for it at
-  // all), and a slow or failed write never counts as degraded.
+  // lookups below. `warm()` sends a real, read-only RPC (trace()) first —
+  // also in parallel with the lookups — so the shared CallSession actor is
+  // warm before the first verify of a live call instead of costing its
+  // 728 ms cold start there. The webhook never waits for either call past
+  // the moment its own answer is ready, and a slow or failed call never
+  // counts as degraded; every rejection is handled and logged.
   const spanWrite =
     payload !== null && payload.conversationId !== null
-      ? openSpanWrite(cfg.deps.session(payload.conversationId), payload.conversationId, requestId, now)
+      ? openSpanWrite(
+          () => cfg.deps.session(payload!.conversationId as string),
+          payload.conversationId,
+          requestId,
+          now,
+        )
       : null;
+  spanWrite?.warm();
 
   // Run the two dependencies concurrently under the remaining budget.
   const deadline = start + budget;

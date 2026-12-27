@@ -283,6 +283,7 @@ export function makeFakeDeps(opts: FakeDepsOptions = {}): FakeDeps {
           mutex.run(() => actor.isVerifiedForParcel(tracking)),
         ensureTicket: (t: number) => mutex.run(() => actor.ensureTicket(t)),
         recordSpan: (span: TraceSpan) => mutex.run(() => actor.recordSpan(span)),
+        trace: () => mutex.run(() => actor.trace()),
       };
     },
 

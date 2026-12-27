@@ -44,6 +44,9 @@ export interface SessionClient {
   ensureTicket(now: number): Promise<{ ticket_id: string; created: boolean }>;
   // One span per hop, rebuilt from a whitelist inside the actor (spec 25).
   recordSpan(span: TraceSpan): Promise<{ recorded: true }>;
+  // Read-only: the webhook sends this first, in parallel with its lookups,
+  // so the shared actor is warm before the first tools/call of a live call.
+  trace(): Promise<TraceSpan[] | null>;
 }
 
 export interface HotlineDeps {
