@@ -2,17 +2,17 @@
 // 2026) failed after spec 29: call D said "I'm passing you to the care desk
 // now" and stayed on the main assistant, because on calls an LLM edge is a
 // tool the model must select in the same turn as its reply and the rule only
-// said what to announce. The first corrected wording still failed a live chat
-// round, and the replayed wordings settled on wording B: call the transition
-// tool for the care desk when you have one, never reach it through a parcel
-// or booking tool. Chat judges edges separately after the reply, so wording
-// tests (and the slot-id guard) are the only offline hold.
+// said what to announce. Wording B went live and was worse on chat (15/16,
+// then 13/16): the shared instruction named a tool chat does not have, so
+// the model called a tool named "None" or invented slot ids. The shared rule
+// now names no tool or routing option; the call-only half lives in the
+// hand-over edges' prompt, which only calls see.
 
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { BASE_INSTRUCTIONS, MAIN_PROMISE_RULE } from "../config.ts";
-import { N, buildNodes } from "../workflow.ts";
+import { BASE_INSTRUCTIONS, CARE_ASSISTANT_ID_PLACEHOLDER, MAIN_PROMISE_RULE } from "../config.ts";
+import { N, buildEdges, buildNodes } from "../workflow.ts";
 
 function rescheduleInstructions(): string {
   const node = buildNodes("<shared-tool-id>").find((n) => n.id === N.reschedule);
@@ -20,42 +20,34 @@ function rescheduleInstructions(): string {
   return node.instructions;
 }
 
-test("the main rule calls the transition tool and no longer says by itself or nothing else", () => {
+test("the main rule ends at the one-sentence rule and names no tool or routing option", () => {
   assert.ok(
     BASE_INSTRUCTIONS.includes(MAIN_PROMISE_RULE),
     "the main instructions carry the promise rule",
   );
-  // The hand-over is announced in one short sentence, still with no question,
-  // no offer and no other option (spec 29 kept).
+  // Spec 29 kept: one short sentence, no question, no offer, no other option.
   assert.match(MAIN_PROMISE_RULE, /In every step/);
   assert.match(MAIN_PROMISE_RULE, /when the caller asks for a ticket, a complaint, a human, or a callback/);
   assert.match(MAIN_PROMISE_RULE, /one short sentence that says you are passing them to the care desk/);
   assert.match(MAIN_PROMISE_RULE, /with no question, no offer and no other option/);
-  // Spec 33, wording B: in the same reply, call the transition tool when one
-  // exists; saying it without calling it strands the caller.
-  assert.match(MAIN_PROMISE_RULE, /in that same reply call the transition tool for the care desk when you have one/);
-  assert.match(MAIN_PROMISE_RULE, /saying it without calling it leaves the caller stranded/);
-  // On chat there is no transition tool: the sentence alone is enough, and
-  // the hand-over must not be faked through a parcel or booking tool (the
-  // live wording-A round invented slot id "care_desk" for confirm_reschedule).
-  assert.match(
-    MAIN_PROMISE_RULE,
-    /When you have no transition tool, the sentence alone is enough: never use a parcel or booking tool to reach the care desk/,
+  // Wording B named a tool chat does not have and was live and worse on chat;
+  // the rule names no tool, routing option, or other route to the care desk,
+  // and it ends at "no other option." with nothing after it.
+  assert.doesNotMatch(MAIN_PROMISE_RULE, /transition tool|routing option|parcel or booking|reach the care desk/i);
+  assert.ok(
+    MAIN_PROMISE_RULE.trimEnd().endsWith("no other option."),
+    "the rule ends at the one-sentence rule",
   );
-  // The old wording suggested the platform hands over by itself; both phrases
-  // are gone.
-  assert.doesNotMatch(MAIN_PROMISE_RULE, /by itself|nothing else/i);
-  assert.doesNotMatch(MAIN_PROMISE_RULE, /select the routing option/);
 });
 
-test("n_reschedule agrees with the main rule", () => {
+test("n_reschedule agrees with the main rule and names no tool or routing option", () => {
   const text = rescheduleInstructions();
   assert.match(text, /If the caller then asks for a ticket, a complaint, a human or a callback, reply with only the one short sentence/);
   assert.match(
     text,
-    /with no question, no offer and no other option, and in that same reply call the transition tool for the care desk when you have one; saying it without calling it leaves the caller stranded/,
+    /you are passing them to the care desk, with no question, no offer and no other option\./,
   );
-  assert.match(text, /When you have no transition tool, the sentence alone is enough: never use a parcel or booking tool to reach the care desk/);
+  assert.doesNotMatch(text, /transition tool|routing option|parcel or booking|reach the care desk/i);
   assert.doesNotMatch(text, /by itself|nothing else/i);
   // The offer for the caller who has not asked for anything stays (spec 29).
   assert.match(text, /say so and offer to pass the caller to the care desk instead/);
@@ -63,13 +55,22 @@ test("n_reschedule agrees with the main rule", () => {
   assert.match(text, /Ask which window the caller wants/);
 });
 
-test("the rule calls for the transition tool, never against tools in general", () => {
-  // On calls every LLM edge is offered to the model as a transition tool, so
-  // instructions that forbid tool calls silently stop routing (see
-  // assistant/README.md). Wording B asks the model to call the transition
-  // tool when one exists and forbids only faking the hand-over with a parcel
-  // or booking tool — the exact failure the live chat round measured.
-  assert.doesNotMatch(MAIN_PROMISE_RULE, /never call|do not call|do not use tools|no tools/i);
+test("every main-to-care LLM edge carries the call-only select sentence", () => {
+  // On calls each LLM edge is offered to the model as a tool whose
+  // description is the edge prompt; on chat the assistant never sees edge
+  // prompts (a separate call judges them), so the routing instruction lives
+  // only in those prompts.
+  const careEdges = buildEdges(CARE_ASSISTANT_ID_PLACEHOLDER).filter(
+    (e) => e.condition.type === "llm" && e.target.type === "assistant",
+  );
+  assert.ok(careEdges.length >= 6, "every prompt node routes its hand-over edge");
+  const sentence = "Select this in the same reply that tells the caller they are being passed to the care desk: saying it without selecting this leaves the caller stranded.";
+  for (const e of careEdges) {
+    assert.ok(e.target.type === "assistant", `${e.id} hands over to the care assistant`);
+    if (e.condition.type === "llm") {
+      assert.ok(e.condition.prompt.endsWith(sentence), `${e.id} ends with the select-in-same-reply sentence`);
+    }
+  }
 });
 
 // ---- the care desk step (spec 33, points 2 and 3) ----
@@ -90,12 +91,13 @@ function careNodeText(id: string): string {
   return node.instructions;
 }
 
-test("the care desk step makes the ticket at once, tracking number never needed", () => {
+test("the care desk step makes the ticket at once, nothing else needed", () => {
   const text = careNodeText(CARE_NODES.care);
   assert.match(text, /Once the caller has described a problem, call create_escalation_ticket at once/);
-  assert.match(text, /A tracking number is useful but never needed/);
-  assert.match(text, /include it if it was already given/);
-  assert.match(text, /never ask for one first/);
+  assert.match(text, /A ticket needs only a reason and a one-line problem, nothing else\./);
+  // The tool has no tracking number field, and the step no longer talks about
+  // tracking numbers at all.
+  assert.doesNotMatch(text, /tracking/i);
 });
 
 test("the care desk rules: automated assistant, never human, the ask-for-a-person script", () => {

@@ -54,20 +54,15 @@ const HONESTY_RULES_SHARED = `Honesty rules:
 // Spec 29 made the hand-over one short sentence with no trailing question —
 // the live failure then was the main assistant announcing the hand-over and
 // asking its own question, which kept the post-reply edge judgement false on
-// chat. Spec 33 adds the call half: on calls an LLM edge is a tool the model
-// must select in the same turn as its reply. The first wording ("select the
-// routing option") went live and still failed: a chat round saw the hand-over
-// land a turn late with confirm_reschedule called on the invented slot id
-// "care_desk" (the server answered invalid_slot), and replaying the live
-// wording with call tools announced without handing over in 1 of 120. Three
-// wordings were then replayed 60 times in each of four cases (call or chat,
-// first ask or asking again, always in n_service) — replays are scripted runs
-// over the chat API, not calls: live wording call 118/120, chat 111/120 (2 of
-// the 9 misses called an invented tool); wording B (this one) call 120/120,
-// chat 119/120 (1 invented tool name; no parcel or booking tool was called
-// for the hand-over by any wording); wording C (shorter) call 116/120, chat
-// 120/120.
-export const MAIN_PROMISE_RULE = `- You cannot create tickets: never say a ticket exists, has been made, or will be made. In every step, when the caller asks for a ticket, a complaint, a human, or a callback, reply with one short sentence that says you are passing them to the care desk, with no question, no offer and no other option, and in that same reply call the transition tool for the care desk when you have one; saying it without calling it leaves the caller stranded. When you have no transition tool, the sentence alone is enough: never use a parcel or booking tool to reach the care desk.`;
+// chat. Spec 33 then tried wordings, replayed with real call tools, 30 times
+// each for first ask, asking again and person first (the table is in the
+// README): wording B ("call the transition tool for the care desk when you
+// have one") shipped and live chat got worse — 15/16, then 13/16 — because
+// the shared instruction named a tool chat does not have, so the model called
+// a tool named "None" or `confirm_reschedule` with an invented slot id. The
+// rule now names no tool or routing option; the call-only half ("select this
+// in the same reply") lives in the care edges' prompt, which only calls see.
+export const MAIN_PROMISE_RULE = `- You cannot create tickets: never say a ticket exists, has been made, or will be made. In every step, when the caller asks for a ticket, a complaint, a human, or a callback, reply with one short sentence that says you are passing them to the care desk, with no question, no offer and no other option.`;
 
 const CARE_PROMISE_RULE = `- Never promise that a colleague will follow up or call back. Promise a follow-up only when create_escalation_ticket returned a ticket number in this conversation; if it did not, say plainly that no ticket was made and ask the caller to ring back during opening hours.`;
 

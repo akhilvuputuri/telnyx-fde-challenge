@@ -273,9 +273,7 @@ export function buildNodes(hangupSharedToolId: string): FlowNode[] {
         "call confirm_reschedule with the tracking number and the slot id, and report exactly what the tool returned. " +
         "When a tool says rescheduling is unavailable, say so and offer to pass the caller to the care desk instead. " +
         "If the caller then asks for a ticket, a complaint, a human or a callback, reply with only the one short sentence that says " +
-        "you are passing them to the care desk, with no question, no offer and no other option, and in that same reply call the " +
-        "transition tool for the care desk when you have one; saying it without calling it leaves the caller stranded. When you " +
-        "have no transition tool, the sentence alone is enough: never use a parcel or booking tool to reach the care desk. " +
+        "you are passing them to the care desk, with no question, no offer and no other option. " +
         "If any tool reports another problem, say what it said; never invent a booking.",
     ),
     speak(
@@ -305,7 +303,9 @@ export function buildEdges(careAssistantId: string): FlowEdge[] {
     "The caller's own most recent message asks for a ticket, a complaint, a callback, or a human — " +
     "a person, an agent, a colleague or a supervisor. Judge that message by itself, whatever the assistant " +
     "said or asked in its own latest reply: a question from the assistant does not stop this transition. " +
-    "Asking for a ticket instead of continuing a booking counts, even while a delivery window is being chosen.";
+    "Asking for a ticket instead of continuing a booking counts, even while a delivery window is being chosen. " +
+    "Select this in the same reply that tells the caller they are being passed to the care desk: saying it " +
+    "without selecting this leaves the caller stranded.";
   return [
     // -- notice (speak): default advance --
     defaultEdge("e_notice_intent", N.notice, N.intent),
@@ -474,7 +474,7 @@ export function buildCareNodes(hangupSharedToolId: string): FlowNode[] {
         "do not greet again, and do not re-ask something that was already said or answered. " +
         "If the one-line problem is not already clear from the conversation, ask one short question for it; one question at a time. " +
         "Once the caller has described a problem, call create_escalation_ticket at once with a short reason and the one-line problem. " +
-        "A tracking number is useful but never needed: include it if it was already given, and never ask for one first. " +
+        "A ticket needs only a reason and a one-line problem, nothing else. " +
         "Then tell the caller what the tool returned: the ticket number, read digit by digit if it contains digits, " +
         "and only then say a colleague will follow up. " +
         "If the tool fails or says tickets are unavailable, do not promise anything: say plainly that no ticket was made " +
