@@ -856,7 +856,7 @@ async function runOne(
     lines.failed += 1;
     console.log(`--- transcript for ${label} ---`);
     for (const e of conversation.transcript) {
-      if (e.toolCall !== null) console.log(`assistant (toolCall): ${e.toolCall}`);
+      if (e.toolCall !== null) console.log(`assistant (tool calls): ${e.toolCall}`);
       const who = e.role === "tool" ? "tool result" : e.role === "assistant" ? "assistant" : "caller";
       if (e.text.trim() !== "") console.log(`${who}: ${e.text.slice(0, 500)}`);
       else if (e.role === "tool") console.log("tool result: <empty>");
