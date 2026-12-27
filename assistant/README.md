@@ -268,7 +268,9 @@ assistant replied "I'll pass you to the care desk ... Would you still like
 to choose one of the delivery windows?" — it announced the hand-over and
 then asked its own question. On chat an LLM edge is judged after the reply,
 so that trailing question kept the conversation on the main assistant, and
-the caller had to ask twice. The promise rule now says exactly that: when
+the caller had to ask twice. (Spec 35 later measured the turn-late
+hand-over's cause as the edge declaration order, not the question — see the
+specs-33-to-35 section.) The promise rule now says exactly that: when
 the caller asks for a ticket, a complaint, a human or a callback, the reply
 is one short sentence saying they are being passed to the care desk, and
 nothing else — no question, no offer, no other option, in every step. (The
@@ -291,13 +293,14 @@ The hand-over failed in two ways on calls: a browser voice call (call D, 27
 December 2026) heard the main assistant say "I'm passing you to the care desk
 now" and then stay — on calls an LLM edge is a tool (`transition__<edge id>`)
 the model must select in the same turn as its reply, and the spec-29 rule
-("nothing else") read as announce-only. The first spec-33 wording ("select
-the routing option") held on chat — rounds of 15/16 and then 16/16 — but its
-one failure called `confirm_reschedule` with the invented slot id
-"care_desk". Wording B then named the transition tool in the shared rule, and
-live chat got worse: 15/16, then 13/16 — the model there has no transition
-tool, so it called a tool named "None" or an empty slot id, and once the
-hand-over was late, no ticket was made.
+said "the hand-over happens by itself" with nothing telling the model to
+select the edge. The first spec-33 wording ("select the routing option") held
+on chat — rounds of 15/16 and then 16/16 — but its one chat failure called
+`confirm_reschedule` with the invented slot id "care_desk". Wording B then
+named the transition tool in the shared rule, and live chat got worse: 15/16,
+then 13/16 — the model there has no transition tool, so it called a tool
+named "None" or an empty slot id, and once the hand-over was late, no ticket
+was made.
 
 After spec 34 split the instruction by channel (the call-only sentence moved
 into the care edges' prompt, which the assistant never sees on chat — the

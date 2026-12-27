@@ -309,8 +309,10 @@ still slow, 3,151, 1,959, 1,950 and 1,939 ms. Storage did not get faster; the ca
 **Specs 33 to 35.** A browser voice call (call D, 27 December 2026) made the
 whole failure visible: the caller asked for a ticket mid-booking, the main
 assistant said "I'm passing you to the care desk now" — and stayed. The
-caller never reached the care desk. Every chat test passed, including the
-ones written for the hand-over.
+caller never reached the care desk. The chat tests passed their own
+assertions, but the chat rounds before that call were not clean: 3 of 60
+failed, one of them a hand-over a turn late — a failure we blamed at the time
+on the platform's judging.
 
 ### Why chat could not see it
 
@@ -327,25 +329,26 @@ not have.
 The first spec-33 wording ("…in that same reply select the routing option
 that hands the caller to the care desk") held on chat — 15/16, then 16/16 —
 but its one chat failure invented a slot id "care_desk" for
-`confirm_reschedule`, and on the live call the announce-only shape remained.
-Wording B ("…call the transition tool for the care desk when you have one")
-was picked by replays with the real call tools and went live — and chat got
-worse: 15/16 and then 13/16. The shared rule had come to name a tool that
-exists only on calls, and the chat model improvised: a tool named "None", or
-an empty slot id, and once the hand-over was late, no ticket at all. Spec 34
-then moved the call-only half out of the shared rule and into the care
-edges' prompt, which only calls see, and live chat measured 15/16, 13/16,
-15/16: the booking-tool misuse was gone, but the hand-over reply still
-carried a question of main's own, the hand-over still landed a turn late,
-and the care desk still asked for a tracking number.
+`confirm_reschedule`; there was no live call on this wording. Wording B
+("…call the transition tool for the care desk when you have one") was picked
+by the spec-33 replays and went live — and chat got worse: 15/16 and then
+13/16. The shared rule had come to name a tool that exists only on calls,
+and the chat model improvised: a tool named "None", or an empty slot id, and
+once the hand-over was late, no ticket at all. Spec 34 then moved the
+call-only half out of the shared rule and into the care edges' prompt — on
+chat the separate judging call reads those prompts, the assistant does not —
+and live chat measured 15/16, 13/16, 15/16: the booking-tool misuse was
+gone, but the hand-over reply still carried a question of main's own, the
+hand-over still landed a turn late, and the care desk still asked for a
+tracking number.
 
 ### Why the direct replays misled
 
-Spec 33's replays sent plain-text histories — no tool calls in the history,
-no edges offered as tools — so they could not show call-shaped behaviour, and
-they understated the problem. Spec 34's direct replays fixed that much (real
-tool definitions, histories that include tool calls) and picked wording B on
-their numbers, but replays are not calls: the three leftovers never appeared
+The spec-33 replays did offer the edges to the model as tools; what they
+lacked was tool calls in the history and the full tool definitions, so
+call-shaped behaviour stayed hidden and the replays understated the problem.
+Spec 34's replays added those (real tool definitions, histories that include
+tool calls), but replays are not calls: the three leftovers never appeared
 in them either. They only showed up when the variants ran on throwaway copies
 of both assistants through Telnyx's own chat API (deleted afterwards).
 
@@ -355,11 +358,12 @@ of both assistants through Telnyx's own chat API (deleted afterwards).
   gets a verdict and the first true one in declaration order wins, and
   "raise a ticket, I need a delivery next week" also satisfies "wants to
   move the parcel" — which was declared before the hand-over edge. The
-  earlier docs blamed Telnyx's judging; it was our edge order.
-- One instruction read on both channels named something that exists on one
-  channel only: the transition tool. And on the reply side, the rule's
-  ending let the model treat the announcement as a completed task and add
-  its own question, which on chat kept the edge verdict false for a turn.
+  measured cause of the turn-late hand-over is this order, not the wording
+  of the reply.
+- The voice-call failure of call D came from the spec-29 rule's "the
+  hand-over happens by itself": nothing told the model to select the edge.
+  "Nothing else" alone is not the cause — the final rule keeps it, with the
+  select instruction in the edge prompt.
 
 ### What was measured
 
@@ -379,5 +383,5 @@ first ask, asking again, and person first): "nothing else" plus the spec-34
 sentence in the edge prompt 90/90; "nothing else" without that sentence
 72/90. The fix: the care edge declared first in every step (a `validate.ts`
 rule and a test hold it), the measured rule ending, and the care desk's
-very-next-action ticket with no tracking-number ask. The live results
-are still to be added: chat rounds: TO BE ADDED. voice retest: TO BE ADDED.
+very-next-action ticket with no tracking-number ask. The live results are
+still to be added: chat rounds: TO BE ADDED. voice retest: TO BE ADDED.

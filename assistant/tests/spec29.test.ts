@@ -2,12 +2,14 @@
 // failed scenario 10 because the main assistant announced the hand-over and
 // then asked its own question — on chat the LLM edge is judged after the
 // reply, so the question kept the conversation on the main assistant and the
-// caller had to ask twice. The promise rule now allows exactly one short
-// sentence (no question, no offer, in every step): the reschedule node keeps
-// its offer for the case where a tool says rescheduling is unavailable — a
-// caller who has not asked for anything — and hands over in one sentence only
-// once the caller asks. The isHuman condition judges the caller's own most
-// recent message whatever the assistant replied.
+// caller had to ask twice. (Spec 35 later measured the turn-late hand-over's
+// cause as the edge declaration order, not the question.) The promise rule
+// now allows exactly one short sentence (no question, no offer, in every
+// step): the reschedule node keeps its offer for the case where a tool says
+// rescheduling is unavailable — a caller who has not asked for anything — and
+// hands over in one sentence only once the caller asks. The isHuman
+// condition judges the caller's own most recent message whatever the
+// assistant replied.
 
 import test from "node:test";
 import assert from "node:assert/strict";
