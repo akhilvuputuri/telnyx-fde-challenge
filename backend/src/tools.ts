@@ -16,6 +16,7 @@ import { parseSlotId, upcomingSlots } from "./slots.ts";
 import { reschedulableStatus, statusPhrase } from "./seed.ts";
 import type { ParcelStatus } from "./seed.ts";
 import { callerPhone } from "./util.ts";
+import { traceUrlFor } from "./casefiles.ts";
 import { logLine, errorMessage } from "./log.ts";
 import { FLAGS_TOOL_BUDGET_MS } from "./flags.ts";
 import type { FlagsResult } from "./flags.ts";
@@ -859,9 +860,16 @@ async function toolCreateEscalationTicket(ctx: ToolContext, args: ToolArgs): Pro
     };
   }
 
-  const session = ctx.deps.session(ctx.conversationId);
+  const conversationId: string = ctx.conversationId;
+  const session = ctx.deps.session(conversationId);
   const ticket = await timedActor(ctx, "CallSession.ensureTicket", () =>
-    session.ensureTicket(ctx.deps.now()),
+    session.ensureTicket(ctx.deps.now(), {
+      reason,
+      summary,
+      // The trace URL for the colleague who picks the ticket up: the
+      // parcel-trace reference for this conversation.
+      trace_url: traceUrlFor(conversationId),
+    }),
   );
   if (ticket === null) {
     return { ok: false, reason: "internal_error", say: GENERIC_FAILURE_SAY };

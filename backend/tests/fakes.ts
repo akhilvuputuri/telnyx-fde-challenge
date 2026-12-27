@@ -18,8 +18,8 @@ import { CallerProfile } from "../src/actors/callerProfile.ts";
 import type { ProfileState } from "../src/actors/callerProfile.ts";
 import { PROFILE_STATE_KEY } from "../src/actors/callerProfile.ts";
 import { CallSession } from "../src/actors/callSession.ts";
-import { TRACE_KEY } from "../src/actors/callSession.ts";
-import type { TraceSpan } from "../src/actors/callSession.ts";
+import { TRACE_KEY, SESSION_STATE_KEY } from "../src/actors/callSession.ts";
+import type { TraceSpan, SessionState } from "../src/actors/callSession.ts";
 import { Metrics } from "../src/actors/metrics.ts";
 import type { MetricsState, MetricsReport } from "../src/actors/metrics.ts";
 import { METRICS_STATE_KEY } from "../src/actors/metrics.ts";
@@ -141,12 +141,48 @@ export interface FakeDeps extends HotlineDeps {
   metricsState(): MetricsState | null;
   traceSpans(conversationId: string): TraceSpan[] | null;
   recordCalls(): MetricSample[][]; // each record() call's samples, in order
+  // Spec 26 (case files): the CallSession alarm and the object bucket.
+  sessionAlarmAt(conversationId: string): number | null;
+  deliverSessionAlarm(conversationId: string): Promise<void>;
+  sessionState(conversationId: string): SessionState | null;
+  putSessionState(conversationId: string, state: SessionState): Promise<void>;
+  caseObject(key: string): string | null;
+  caseFilePuts(): { key: string; body: string }[]; // each put, in order
+  failCaseFilePuts(n: number): void; // make the next n puts reject
 }
 
 interface SlotEntry {
   host: FakeStorageHost;
   actor: DeliverySlot;
   mutex: Mutex;
+}
+
+// The smallest fake that stands in for env.CASE_FILES (a CloudStorageBucket):
+// put/get of the case files, with knobs to fail the next N puts or gets.
+export class FakeCaseBucket {
+  puts: { key: string; body: string }[] = [];
+  objects = new Map<string, string>();
+  failNextPuts = 0;
+  failNextGets = 0;
+
+  async put(key: string, body: string, _options?: unknown): Promise<unknown> {
+    if (this.failNextPuts > 0) {
+      this.failNextPuts -= 1;
+      throw new Error("bucket put failed");
+    }
+    this.puts.push({ key, body });
+    this.objects.set(key, body);
+    return { key, etag: "fake" };
+  }
+
+  async get(key: string): Promise<{ text(): Promise<string> } | null> {
+    if (this.failNextGets > 0) {
+      this.failNextGets -= 1;
+      throw new Error("bucket get failed");
+    }
+    const body = this.objects.get(key);
+    return body === undefined ? null : { text: () => Promise.resolve(body) };
+  }
 }
 
 export function makeFakeDeps(opts: FakeDepsOptions = {}): FakeDeps {
@@ -178,6 +214,7 @@ export function makeFakeDeps(opts: FakeDepsOptions = {}): FakeDeps {
   const profiles = new Map<string, { host: FakeStorageHost; actor: CallerProfile }>();
   const sessions = new Map<string, { host: FakeStorageHost; actor: CallSession }>();
   const calls: MetricSample[][] = [];
+  const caseBucket = new FakeCaseBucket();
 
   const flagsService = new FlagsService({
     read: () =>
@@ -270,7 +307,11 @@ export function makeFakeDeps(opts: FakeDepsOptions = {}): FakeDeps {
         const host = hostFor("session", conversationId);
         entry = {
           host,
-          actor: new CallSession(makeCtx(host, conversationId).ctx, emptyEnv()),
+          // The real actor over a fake env whose CASE_FILES binding is the
+          // in-memory bucket, exactly as the platform passes the bucket.
+          actor: new CallSession(makeCtx(host, conversationId).ctx, {
+            CASE_FILES: caseBucket,
+          } as unknown as Env),
         };
         sessions.set(conversationId, entry);
       }
@@ -281,7 +322,8 @@ export function makeFakeDeps(opts: FakeDepsOptions = {}): FakeDeps {
           mutex.run(() => actor.recordVerifiedParcel(tracking, t)),
         isVerifiedForParcel: (tracking: string) =>
           mutex.run(() => actor.isVerifiedForParcel(tracking)),
-        ensureTicket: (t: number) => mutex.run(() => actor.ensureTicket(t)),
+        ensureTicket: (t: number, caseFile: { reason: string; summary: string; trace_url: string }) =>
+          mutex.run(() => actor.ensureTicket(t, caseFile)),
         recordSpan: (span: TraceSpan) => mutex.run(() => actor.recordSpan(span)),
         trace: () => mutex.run(() => actor.trace()),
       };
@@ -347,6 +389,39 @@ export function makeFakeDeps(opts: FakeDepsOptions = {}): FakeDeps {
     },
 
     recordCalls: (): MetricSample[][] => calls.map((c) => c.map((s) => ({ ...s }))),
+
+    // Spec 26 (case files): the CallSession alarm and the bucket contents.
+    sessionAlarmAt: (conversationId: string): number | null => {
+      const entry = sessions.get(conversationId);
+      return entry === undefined ? null : entry.host.alarmAt;
+    },
+
+    deliverSessionAlarm: async (conversationId: string): Promise<void> => {
+      const entry = sessions.get(conversationId);
+      if (entry === undefined) return;
+      const info: AlarmInfo = { retryCount: 0, isRetry: false };
+      await mutexFor(`session:${conversationId}`).run(() => entry.actor.alarm(info));
+    },
+
+    sessionState: (conversationId: string): SessionState | null => {
+      const entry = sessions.get(conversationId);
+      if (entry === undefined) return null;
+      return (entry.host.map.get(SESSION_STATE_KEY) as SessionState | undefined) ?? null;
+    },
+
+    putSessionState: async (conversationId: string, state: SessionState): Promise<void> => {
+      const entry = sessions.get(conversationId);
+      if (entry === undefined) return;
+      await entry.host.map.set(SESSION_STATE_KEY, state);
+    },
+
+    caseObject: (key: string): string | null => caseBucket.objects.get(key) ?? null,
+
+    caseFilePuts: (): { key: string; body: string }[] => caseBucket.puts.map((p) => ({ ...p })),
+
+    failCaseFilePuts: (n: number): void => {
+      caseBucket.failNextPuts = n;
+    },
   };
 }
 

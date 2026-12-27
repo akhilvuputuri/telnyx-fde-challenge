@@ -31,6 +31,13 @@ type = "Metrics"
 [storage.kv.FLAGS]
 id = "20a416ab-e1d2-4f51-be7f-30c228c55363"
 
+# Case files (spec 26): one JSON object per escalation ticket, written once
+# by the CallSession alarm, read by GET /cases/<ticket_id>. The bucket is
+# private; anonymous access returns 403.
+[storage.cloudstorage.CASE_FILES]
+bucket_name = "merlion-parcel-casefiles-a8fbb8bc"
+region = "ap-southeast-1"
+
 [edge_compute]
 func_id = "a8fbb8bc-9a2e-4040-b3d7-8bcdd6d8108d"
 func_name = "parcel-hotline"
