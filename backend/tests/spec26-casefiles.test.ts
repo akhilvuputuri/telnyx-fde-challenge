@@ -293,3 +293,88 @@ test("a retry that would land past 24 h after creation is not scheduled", () => 
   const schedule = caseFileNextSchedule(createdAt, 0, justInside - 5_000);
   assert.deepEqual(schedule, { retryAt: createdAt + CASE_FILE_MAX_AGE_MS - 1 });
 });
+
+// ---- spec 30, item 1: the alarm must not erase a verification that lands
+// during its storage wait -----------------------------------------------
+
+// Runs one alarm delivery with the fake bucket's put parked, records a
+// verification while it is parked, then settles the parked put with
+// `settle` ("release" = success, "fail" = failure) and returns the state.
+async function alarmWithInterleavedVerify(
+  deps: Deps,
+  conversationId: string,
+  settle: "release" | "fail",
+): Promise<void> {
+  deps.caseBucket.holdNextPuts = 1;
+  const alarmRun = deps.deliverSessionAlarm(conversationId);
+  const verified = await callTool(toolCtx(deps, { conversationId }), "verify_caller", {
+    tracking_number: "MP1002",
+    postcode: "529776",
+  });
+  assert.equal(verified.verified, "yes");
+  if (settle === "release") deps.caseBucket.releasePuts();
+  else deps.caseBucket.failPuts();
+  await alarmRun;
+}
+
+test("spec 30: a verification recorded while the case-file put is pending survives a successful alarm", async () => {
+  const deps = makeFakeDeps();
+  const conversationId = testUuid("conv-s30-lost-ok");
+  await createTicket(deps, conversationId);
+
+  await alarmWithInterleavedVerify(deps, conversationId, "release");
+
+  const state = deps.sessionState(conversationId)!;
+  assert.equal(state.verified_parcel, "MP1002"); // not erased
+  assert.equal(state.ticket_id !== null, true);
+  assert.equal(state.pending_case_file, null); // delivered once
+  assert.equal(deps.caseFilePuts().length, 1);
+});
+
+test("spec 30: a verification recorded while the case-file put is pending survives a retrying alarm", async () => {
+  const deps = makeFakeDeps();
+  const conversationId = testUuid("conv-s30-lost-retry");
+  await createTicket(deps, conversationId);
+
+  await alarmWithInterleavedVerify(deps, conversationId, "fail");
+
+  const state = deps.sessionState(conversationId)!;
+  assert.equal(state.verified_parcel, "MP1002"); // not erased
+  assert.equal(state.pending_case_file !== null, true); // still queued
+  assert.equal(state.pending_case_file!.attempts, 1);
+  const retryAt = deps.sessionAlarmAt(conversationId);
+  assert.ok(retryAt !== null);
+  assert.ok(retryAt! > Date.now() + 4_500 && retryAt! < Date.now() + 5_500);
+
+  // The retry lands and the verification is still there.
+  await deps.deliverSessionAlarm(conversationId);
+  const after = deps.sessionState(conversationId)!;
+  assert.equal(after.verified_parcel, "MP1002");
+  assert.equal(after.pending_case_file, null);
+  assert.equal(deps.caseFilePuts().length, 1);
+});
+
+test("spec 30: a verification recorded while the case-file put is pending survives a give-up", async () => {
+  const capture = captureLogs();
+  const deps = makeFakeDeps();
+  const conversationId = testUuid("conv-s30-lost-giveup");
+  const ticketId = await createTicket(deps, conversationId);
+  const state0 = deps.sessionState(conversationId)!;
+  await deps.putSessionState(conversationId, {
+    ...state0,
+    pending_case_file: {
+      ...state0.pending_case_file!,
+      created_at: Date.now() - CASE_FILE_MAX_AGE_MS - MIN,
+    },
+  });
+
+  await alarmWithInterleavedVerify(deps, conversationId, "fail");
+
+  const state = deps.sessionState(conversationId)!;
+  assert.equal(state.verified_parcel, "MP1002"); // not erased
+  assert.equal(state.pending_case_file, null); // given up, entry cleared
+  assert.equal(state.ticket_id, ticketId);
+  assert.equal(deps.caseFilePuts().length, 0);
+  assert.equal(capture.lines.filter((l) => l.event === "case_file_gave_up").length, 1);
+  capture.restore();
+});

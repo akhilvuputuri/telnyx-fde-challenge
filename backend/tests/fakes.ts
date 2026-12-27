@@ -159,17 +159,31 @@ interface SlotEntry {
 }
 
 // The smallest fake that stands in for env.CASE_FILES (a CloudStorageBucket):
-// put/get of the case files, with knobs to fail the next N puts or gets.
+// put/get of the case files, with knobs to fail the next N puts or gets, and
+// to park puts so a test can run other work while the alarm is mid-wait.
 export class FakeCaseBucket {
   puts: { key: string; body: string }[] = [];
   objects = new Map<string, string>();
   failNextPuts = 0;
   failNextGets = 0;
+  holdNextPuts = 0;
+  heldPuts: {
+    resolve: (value: { key: string; etag: string }) => void;
+    reject: (err: Error) => void;
+    key: string;
+    body: string;
+  }[] = [];
 
   async put(key: string, body: string, _options?: unknown): Promise<unknown> {
     if (this.failNextPuts > 0) {
       this.failNextPuts -= 1;
       throw new Error("bucket put failed");
+    }
+    if (this.holdNextPuts > 0) {
+      this.holdNextPuts -= 1;
+      return await new Promise<{ key: string; etag: string }>((resolve, reject) => {
+        this.heldPuts.push({ resolve, reject, key, body });
+      });
     }
     this.puts.push({ key, body });
     this.objects.set(key, body);
@@ -183,6 +197,24 @@ export class FakeCaseBucket {
     }
     const body = this.objects.get(key);
     return body === undefined ? null : { text: () => Promise.resolve(body) };
+  }
+
+  // Settle the parked puts as successes (the object lands, like a real put).
+  releasePuts(): void {
+    const held = this.heldPuts;
+    this.heldPuts = [];
+    for (const h of held) {
+      this.puts.push({ key: h.key, body: h.body });
+      this.objects.set(h.key, h.body);
+      h.resolve({ key: h.key, etag: "fake" });
+    }
+  }
+
+  // Settle the parked puts as failures.
+  failPuts(): void {
+    const held = this.heldPuts;
+    this.heldPuts = [];
+    for (const h of held) h.reject(new Error("bucket put failed"));
   }
 }
 
@@ -402,7 +434,10 @@ export function makeFakeDeps(opts: FakeDepsOptions = {}): FakeDeps {
       const entry = sessions.get(conversationId);
       if (entry === undefined) return;
       const info: AlarmInfo = { retryCount: 0, isRetry: false };
-      await mutexFor(`session:${conversationId}`).run(() => entry.actor.alarm(info));
+      // Delivered without the session mutex, so a test can run session
+      // methods while the alarm handler is parked inside a dependency wait
+      // (the review's lost-update scenario).
+      await entry.actor.alarm(info);
     },
 
     sessionState: (conversationId: string): SessionState | null => {

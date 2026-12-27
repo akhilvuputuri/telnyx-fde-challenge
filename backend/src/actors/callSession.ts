@@ -238,9 +238,28 @@ export class CallSession extends StatefulActor {
   // The outbox: write the pending case file to the bucket, clear the entry
   // on success, retry with backoff (5 s, 30 s, 2 min, then every 10 min, at
   // most 24 h from creation) on failure, and log it as given up past that.
-  // The alarm touches no other state, so it can never disturb verification
-  // or the ticket. One storage span is recorded per attempt — success and
-  // failure alike — without any of the file's content (spec 25 rules).
+  // One storage span is recorded per attempt — success and failure alike —
+  // without any of the file's content (spec 25 rules).
+  //
+  // After the storage wait the state is read again, and only the pending
+  // entry is changed, and only if it still belongs to this ticket: a write
+  // from another method of this actor that landed during the wait (a
+  // verification, a ticket) must survive. Does the platform document that
+  // methods of one actor can interleave during a wait? No — the opposite:
+  // the execution model page (developers.telnyx.com/docs/edge-compute/
+  // stateful-actors/concepts/execution-model.md, guarantee 2) documents
+  // "One call at a time — no concurrency inside an instance. One thread per
+  // instance runs each method to completion before the next starts. `await`
+  // yields the thread, but the next call still won't start until your
+  // method returns.", and the alarms page
+  // (developers.telnyx.com/docs/edge-compute/stateful-actors/alarms.md)
+  // adds that the handler "inherits the same single-threaded dispatch
+  // guarantee as any other method. You don't need a lock around the state
+  // the alarm touches." So per the docs this interleaving cannot happen;
+  // the re-read below is defence in depth against a dispatch that does not
+  // keep that promise (and the re-check the alarms page itself demands:
+  // "Plan for the handler to run more than once ... re-check state in
+  // `storage` before applying effects"), not an observed behaviour.
   async alarm(alarmInfo: AlarmInfo): Promise<void> {
     const started = Date.now();
     const state = await this.load(started);
@@ -253,12 +272,18 @@ export class CallSession extends StatefulActor {
     }
     const putOutcome = await this.putCaseFile(pending);
     const durationMs = Date.now() - started;
+    const fresh = await this.load(started);
+    const freshPending = fresh.pending_case_file;
+    const sameTicket =
+      freshPending !== null && freshPending.ticket_id === pending.ticket_id;
     if (putOutcome.outcome === "ok") {
-      await this.ctx.storage.put(SESSION_STATE_KEY, {
-        ...state,
-        pending_case_file: null,
-      });
-      await this.ctx.storage.deleteAlarm();
+      if (sameTicket) {
+        await this.ctx.storage.put(SESSION_STATE_KEY, {
+          ...fresh,
+          pending_case_file: null,
+        });
+        await this.ctx.storage.deleteAlarm();
+      }
       logLine("info", "case_file", {
         request_id: null,
         trace_id: this.ctx.id,
@@ -271,11 +296,13 @@ export class CallSession extends StatefulActor {
     }
     const schedule = caseFileNextSchedule(pending.created_at, pending.attempts, started);
     if ("giveUp" in schedule) {
-      await this.ctx.storage.put(SESSION_STATE_KEY, {
-        ...state,
-        pending_case_file: null,
-      });
-      await this.ctx.storage.deleteAlarm();
+      if (sameTicket) {
+        await this.ctx.storage.put(SESSION_STATE_KEY, {
+          ...fresh,
+          pending_case_file: null,
+        });
+        await this.ctx.storage.deleteAlarm();
+      }
       logLine("error", "case_file_gave_up", {
         request_id: null,
         trace_id: this.ctx.id,
@@ -288,18 +315,19 @@ export class CallSession extends StatefulActor {
       });
       return;
     }
-    const attempts = pending.attempts + 1;
-    await this.ctx.storage.put(SESSION_STATE_KEY, {
-      ...state,
-      pending_case_file: { ...pending, attempts },
-    });
-    await this.ctx.storage.setAlarm(schedule.retryAt);
+    if (sameTicket) {
+      await this.ctx.storage.put(SESSION_STATE_KEY, {
+        ...fresh,
+        pending_case_file: { ...pending, attempts: pending.attempts + 1 },
+      });
+      await this.ctx.storage.setAlarm(schedule.retryAt);
+    }
     logLine("error", "case_file_retry", {
       request_id: null,
       trace_id: this.ctx.id,
       ticket_id: pending.ticket_id,
       outcome: "error",
-      attempts,
+      attempts: pending.attempts + 1,
       next_retry_ms: schedule.retryAt - started,
       error: putOutcome.error,
       duration_ms: durationMs,
