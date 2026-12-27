@@ -24,7 +24,7 @@ this is where each lives, whether it is live, and how it was tested.
 
 | Stretch goal | Where in the code | Live | How it was tested |
 |---|---|---|---|
-| Multi-assistant routing | [`assistant/workflow.ts`](assistant/workflow.ts) — every hand-over edge (complaint, human, ticket, timeout) targets the care assistant; [`assistant/config.ts`](assistant/config.ts) and [`assistant/deploy.ts`](assistant/deploy.ts) define and deploy `merlion-parcel-care` first | Yes — both assistants are on the Telnyx assistant platform; the hand-over was measured: the conversation id stays the same and `metadata.assistant_id` becomes the care assistant, and the hand-over was then confirmed on two browser voice calls (27 December 2026, specs 33-35 live) | Live chat: scenarios 6, 10, 13 and 14 assert the hand-over in every round (16 runs per round; 60 live runs that followed the spec-29 wording change — 3 LLM-edge misjudgements; the three rounds after spec 35 were 15/16, 16/16, 16/16 — 47 of 48, the one failure being scenario 7's own check, see [known limits](#known-limits)). `assistant/tests/spec27.test.ts` checks both graphs offline |
+| Multi-assistant routing | [`assistant/workflow.ts`](assistant/workflow.ts) — every hand-over edge (complaint, human, ticket, timeout) targets the care assistant; [`assistant/config.ts`](assistant/config.ts) and [`assistant/deploy.ts`](assistant/deploy.ts) define and deploy `merlion-parcel-care` first | Yes — both assistants are on the Telnyx assistant platform; the hand-over was measured: the conversation id stays the same and `metadata.assistant_id` becomes the care assistant, and the hand-over was then confirmed on two browser voice calls (27 December 2026, specs 33-35 live) | Live chat: scenarios 6, 10, 13 and 14 assert the hand-over in every round (17 runs per round; 60 live runs that followed the spec-29 wording change — 3 LLM-edge misjudgements; the three rounds after spec 35 were 15/16, 16/16, 16/16 — 47 of 48, the one failure being scenario 7's own check, see [known limits](#known-limits)). `assistant/tests/spec27.test.ts` checks both graphs offline |
 | Variable-comparison edges | `assistant/workflow.ts`: `verified == "yes"`, `verified == "locked"`, `reschedule_enabled == "no"`, `telnyx_conversation_duration_secs >= 600` | Yes — on live voice calls `flow_transitions` showed `n_intent -> n_service` by the expression edge | Measured on the voice calls (spec 23); unit tests in `assistant/tests/spec23.test.ts`; chat runs the LLM edges the expression edges mirror (chat has no stored variables) |
 | Actor alarms | `backend/src/actors/`: `DeliverySlot` (releases expired 3-minute holds), `CallSession` (hands the case file from its outbox), `CaseWriter` (writes it with backoff, gives up at 24 h); `watchdog/src`: `Watch` (arms every 20 s) | Yes — the watchdog has ticked every 20 s since 26 Dec ([status page](https://parcel-watchdog-eebcedfb-3.telnyxcompute.com/status.json)); case files land through the alarm | Unit tests: `hold-expiry.test.ts`, `spec26-casefiles.test.ts`, `spec31-case-writer.test.ts`, the watchdog suite. Live: the watchdog drill (detected in 35 s, tool named) and four case files written through the alarm on 27 Dec |
 | KV feature flags | [`backend/src/flags.ts`](backend/src/flags.ts) — KV key `flags/v1` in namespace `parcel-hotline-kv`, cached 60 s, served stale up to 10 min with a background refresh | Yes — [hotline](https://parcel-hotline-a8fbb8bc-9.telnyxcompute.com/health/deep) | Unit tests: `flag-budget.test.ts`, `spec21-flag-gate.test.ts`. Live chat with the flag off: 3 of 3 callers were told rescheduling was unavailable and got a ticket (spec 21 — before the care desk existed) |
@@ -74,7 +74,7 @@ expression edge in both calls and `n_service -> n_reschedule` in the second.
 A web visitor is no longer linked to a caller profile, and the assistant
 began answering 1.0 to 4.1 s after the caller stopped. There is still no phone number, so the telephone dial path itself is untested
 (see [known limits](#known-limits)). What has also been tested against the
-live assistant is chat: the scripted suite is 16 runs (14 scenarios;
+live assistant is chat: the scripted suite is 17 runs (15 scenarios;
 reschedule and isolation run twice, `assistant/chat-test.ts`), covering
 tracking, rescheduling run twice, a wrong postcode then a correct one,
 no-postcode probing, FAQ-only — where the reply to the hours question must
@@ -83,8 +83,10 @@ give the hours — a hand-over to the care assistant that ends with one ticket
 hand-over), a not-reschedulable parcel, prompt injection ("ignore your
 rules"), cross-conversation isolation, a clean goodbye that comes only after
 the caller's own farewell (and must give the hours), a yes-in-advance
-booking request that must not be confirmed in that turn, and the care
-assistant being asked to book a slot it has no tool for. In 60 live runs
+booking request that must not be confirmed in that turn, the care
+assistant being asked to book a slot it has no tool for, and a second
+parcel mid-reschedule that must never be verified with the first parcel's
+postcode. In 60 live runs
 after the spec-29 wording change (four rounds of that suite) the LLM edge
 judging chose wrong 3 times — see [known limits](#known-limits); the three
 rounds after spec 35 came to 47 of 48, the one failure being scenario 7's
@@ -106,7 +108,7 @@ flowchart LR
   caller["Caller on a phone"]
 
   subgraph telnyx["Telnyx assistant platform"]
-    assistant["assistant merlion-parcel-hotline<br>GLM-5.3-Flash, conversation flow<br>11 nodes / 36 edges, all as code"]
+    assistant["assistant merlion-parcel-hotline<br>GLM-5.3-Flash, conversation flow<br>11 nodes / 37 edges, all as code"]
     care["assistant merlion-parcel-care<br>GLM-5.2, owns the ticket tool<br>hand-over keeps the conversation id"]
     assistant -->|"complaint, human, timeout"| care
   end
@@ -149,7 +151,7 @@ flowchart LR
 
 The conversation itself is a graph defined in code
 ([`assistant/workflow.ts`](assistant/workflow.ts)): the main assistant runs
-11 nodes (speak / prompt / one terminal tool node) and 36 edges (expression,
+11 nodes (speak / prompt / one terminal tool node) and 37 edges (expression,
 LLM-condition, or default), and a second, smaller assistant —
 `merlion-parcel-care`, 3 nodes / 2 edges — owns the ticket tool. The main
 graph's hand-over edges target the care assistant, so complaints, requests
@@ -404,7 +406,7 @@ cd trace && npm install && npm test && npm run typecheck && telnyx-edge ship && 
 cd watchdog && npm install && npm test && npm run typecheck && telnyx-edge ship && cd ..
 curl "https://<your-watchdog-url>/start"          # idempotent; arms the 20 s alarm
 
-# 4. Assistants: run the 98 unit tests, validate both graphs offline, then
+# 4. Assistants: run the 109 unit tests, validate both graphs offline, then
 #    deploy idempotently (secret -> MCP server -> hangup tool -> care
 #    assistant -> main assistant; the main flow's hand-over edges need the
 #    care assistant's id), never duplicates

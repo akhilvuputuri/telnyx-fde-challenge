@@ -16,7 +16,7 @@ flowchart TB
 
   subgraph platform["Telnyx assistant platform"]
     direction TB
-    flow["assistant merlion-parcel-hotline<br>model GLM-5.3-Flash, telephony enabled<br>conversation flow: 11 nodes / 36 edges<br>allowed_tools: the five parcel tools, no ticket tool"]
+    flow["assistant merlion-parcel-hotline<br>model GLM-5.3-Flash, telephony enabled<br>conversation flow: 11 nodes / 37 edges<br>allowed_tools: the five parcel tools, no ticket tool"]
     careflow(["assistant merlion-parcel-care<br>model GLM-5.2, voice Telnyx.Bayan.Amanda<br>flow: c_care / c_goodbye / c_hangup<br>allowed_tools: create_escalation_ticket, get_parcel_status"])
     dynvars["dynamic_variables defaults<br>assistant-side, identical to the webhook's safe defaults"]
     mcpclient["MCP client merlion-parcel-mcp (both assistants)<br>extra_meta hotline_conversation_id, hotline_call_control_id, hotline_end_user_target"]
@@ -225,7 +225,7 @@ Four places things could live; each does exactly one job here.
 ## Workflow diagrams
 
 The conversation flow exactly as built by `buildNodes()` / `buildEdges()` in
-`assistant/workflow.ts`: main 11 nodes / 36 edges, start at `notice`.
+`assistant/workflow.ts`: main 11 nodes / 37 edges, start at `notice`.
 Edge kinds: `expr` = deterministic comparison checked by the platform,
 `llm` = natural-language condition judged by the model, `default` =
 unconditional. The hand-over edges (bold below) target the care assistant —
@@ -276,6 +276,7 @@ flowchart TD
   service -->|"llm: done"| goodbye
   reschedule -->|"expr: reschedule_enabled == no"| reschedoff
   reschedule -->|"expr: duration >= 600 s"| care
+  reschedule -->|"llm: another parcel"| verifyother
   reschedule -->|"llm: back to status / booking done"| service
   reschedule -->|"llm: asks for a human"| care
   reschedule -->|"llm: done"| goodbye

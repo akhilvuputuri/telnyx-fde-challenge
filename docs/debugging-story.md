@@ -413,3 +413,42 @@ when read at about 11:09. The balance and assistants APIs also returned 503.
 The other three checks stayed up: the edge function itself answered. Nobody
 was alerted by the watchdog: no alert destination is configured, so the
 outage shows in the watchdog's status history, not in a notification.
+
+## The second parcel that borrowed a postcode
+
+**Spec 37.** A browser voice call through `/call` (27 December 2026,
+conversation `a6b9a7eb-6f87-4bdf-b4a2-fca5c8b67ac2`): the caller verified
+`MP1001` with postcode 520123 and asked to move the delivery —
+`flow_transitions` recorded `n_intent -> n_verify -> n_service ->
+n_reschedule`. In `n_reschedule` the caller said "I wanna move a different
+parcel", then "m p one zero zero three".
+
+The assistant never asked for the new parcel's postcode. It called
+`verify_caller {"postcode":"520123","tracking_number":"MP1003"}`: the first
+parcel's postcode. The tool answered `verified: "no"`. The caller repeated
+the tracking number and the same call was made again — two of MP1003's five
+allowed failures were used up by the assistant, not by the caller. No
+further transition is on record: the call stayed in `n_reschedule`. The
+server behaved correctly: it refused, and nothing changed in `backend/`.
+
+Two causes, both ours:
+
+- `n_reschedule` had no edge to `n_verify_other`. `n_service` and `n_faq`
+  had one; the reschedule step was left out. So the step whose instructions
+  say "collect the new tracking number and its postcode" could not be
+  reached from there.
+- The rule "a parcel is verified with its own postcode" lived only in the
+  `verify` and `verify_other` step instructions. MCP tools are callable in
+  every step (measured, see "Tool scoping, measured" in the assistant
+  README, and spec 23 for the same shape of bug), so a rule that must hold
+  whenever `verify_caller` is called has to be in the base instructions.
+
+The fix, in `assistant/`: the missing LLM edge `e_reschedule_verify_other`
+(declared after the care edge, before `e_reschedule_service`, so a
+different parcel wins over going back to this parcel's status), the
+per-parcel postcode rule in the base instructions, and one sentence in the
+reschedule step: a different parcel needs its own tracking number and
+postcode. Scenario 15 replays the pivot on chat.
+
+The live chat round and the voice retest of this fix are still to be run by
+the reviewer; their result is to be recorded here.

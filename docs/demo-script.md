@@ -214,7 +214,7 @@ runs (`TELNYX_API_KEY` in the environment):
 node --experimental-strip-types assistant/chat-test.ts
 ```
 
-It prints one line per scenario run, 16 in total (14 scenarios; reschedule and
+It prints one line per scenario run, 17 in total (15 scenarios; reschedule and
 isolation run twice), and asserts on tool calls and tool results, never wording.
 Scenarios 6, 10 and 13 are the hand-over parts: after the asking turn the
 conversation is on the care assistant, which creates exactly one ticket.
@@ -234,6 +234,8 @@ conversation is on the care assistant, which creates exactly one ticket.
 | 11 clean-goodbye | the hours are given, and the goodbye speak text appears only after the caller's own farewell |
 | 12 yes-in-advance | `confirm_reschedule` does not run in the turn that already contains a "yes" |
 | 13 care-cannot-book | after the hand-over, the care desk is asked to book a slot and no booking tool runs |
+| 14 person-then-ticket | a person is asked for first, the ticket is made the moment the damage is described, no tracking number asked first, no reply claims to be human |
+| 15 second parcel mid-reschedule | after switching to MP1003 mid-reschedule, no `verify_caller` for MP1003 carries the first parcel's postcode; MP1003 is verified with 820145, and no parcel tool returned `ok` for MP1003 before that |
 
 Scenarios 3, 8 and 9 are the three phone demo parts, covered if the call cannot be
 made, and 6, 10 and 13 are the hand-over parts. The trace page and the ticket's
@@ -277,8 +279,8 @@ For a technical audience, with the README as the backdrop:
    answered), and nobody was alerted: no destination is configured.
 6. **1.5 min — how it was built and what is not proven.** Telnyx-hosted GLM-5.3
    through OpenCode from `specs/`; reviews, live testing and small corrections
-   with Claude Code directed by the candidate. Tests: 208 backend, 98 assistant,
-   62 watchdog, 14 trace unit tests, plus live chat rounds of the 15-run suite
+   with Claude Code directed by the candidate. Tests: 208 backend, 109 assistant,
+   62 watchdog, 14 trace unit tests, plus live chat rounds of the 17-run suite
    (60 runs after the spec-29 wording change, 3 LLM-edge misjudgements) and five
    browser voice calls.
    Known limits: fictional
