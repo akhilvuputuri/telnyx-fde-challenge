@@ -27,7 +27,7 @@ this is where each lives, whether it is live, and how it was tested.
 | Multi-assistant routing | [`assistant/workflow.ts`](assistant/workflow.ts) — every hand-over edge (complaint, human, ticket, timeout) targets the care assistant; [`assistant/config.ts`](assistant/config.ts) and [`assistant/deploy.ts`](assistant/deploy.ts) define and deploy `merlion-parcel-care` first | Yes — both assistants are on the Telnyx assistant platform; the hand-over was measured: the conversation id stays the same and `metadata.assistant_id` becomes the care assistant | Live chat: scenarios 6, 10 and 13 assert the hand-over in every round (15 runs per round; 60 live runs after the last assistant change — 3 LLM-edge misjudgements, see [known limits](#known-limits)). `assistant/tests/spec27.test.ts` checks both graphs offline |
 | Variable-comparison edges | `assistant/workflow.ts`: `verified == "yes"`, `verified == "locked"`, `reschedule_enabled == "no"`, `telnyx_conversation_duration_secs >= 600` | Yes — on live voice calls `flow_transitions` showed `n_intent -> n_service` by the expression edge | Measured on the voice calls (spec 23); unit tests in `assistant/tests/spec23.test.ts`; chat runs the LLM edges the expression edges mirror (chat has no stored variables) |
 | Actor alarms | `backend/src/actors/`: `DeliverySlot` (releases expired 3-minute holds), `CallSession` (hands the case file from its outbox), `CaseWriter` (writes it with backoff, gives up at 24 h); `watchdog/src`: `Watch` (arms every 20 s) | Yes — the watchdog has ticked every 20 s since 26 Dec ([status page](https://parcel-watchdog-eebcedfb-3.telnyxcompute.com/status.json)); case files land through the alarm | Unit tests: `hold-expiry.test.ts`, `spec26-casefiles.test.ts`, `spec31-case-writer.test.ts`, the watchdog suite. Live: the watchdog drill (detected in 35 s, tool named) and four case files written through the alarm on 27 Dec |
-| KV feature flags | [`backend/src/flags.ts`](backend/src/flags.ts) — KV key `flags/v1` in namespace `parcel-hotline-kv`, cached 60 s, served stale up to 10 min with a background refresh | Yes — [hotline](https://parcel-hotline-a8fbb8bc-9.telnyxcompute.com/health/deep) | Unit tests: `flag-budget.test.ts`, `spec21-flag-gate.test.ts`. Live chat with the flag off: 3 of 3 callers were told rescheduling was unavailable and got the care desk (spec 21) |
+| KV feature flags | [`backend/src/flags.ts`](backend/src/flags.ts) — KV key `flags/v1` in namespace `parcel-hotline-kv`, cached 60 s, served stale up to 10 min with a background refresh | Yes — [hotline](https://parcel-hotline-a8fbb8bc-9.telnyxcompute.com/health/deep) | Unit tests: `flag-budget.test.ts`, `spec21-flag-gate.test.ts`. Live chat with the flag off: 3 of 3 callers were told rescheduling was unavailable and got a ticket (spec 21 — before the care desk existed) |
 | Custom dynamic variables | [`backend/src/webhook.ts`](backend/src/webhook.ts) — `POST /webhook/variables`: Ed25519-verified, 2.4 s budget, answers 200 with safe defaults and `degraded: true` when a dependency is slow | Yes — same hotline URL | Unit tests: `webhook.test.ts`. Live: the five voice calls each fetched their variables from it over the platform's signed request |
 | Object storage | [`backend/src/casefiles.ts`](backend/src/casefiles.ts) (pure helpers), `backend/src/actors/caseWriter.ts` (the put with retries), [`backend/src/cases.ts`](backend/src/cases.ts) (`GET /cases/<ticket_id>`), the `CASE_FILES` binding in [`backend/telnyx.toml`](backend/telnyx.toml) | Yes — private bucket `merlion-parcel-casefiles-a8fbb8bc` (`ap-southeast-1`); four case files written live on 27 Dec | Unit tests: `spec26-casefiles.test.ts`, `spec26-cases-route.test.ts`, `spec31-case-writer.test.ts`. Live: the write path measured four times, before and after the split into two actors ([the story](docs/debugging-story.md#the-upload-that-held-up-the-caller)) |
 | Distributed tracing | `backend/src/trace.ts`, `recordSpan`/`trace()` in `backend/src/actors/callSession.ts` (spans: webhook hop, every tool call, the storage hops), read-only reference in [`trace/`](trace/README.md) | Yes — [parcel-trace](https://parcel-trace-0889694a-f.telnyxcompute.com) renders one call's spans as an HTML timeline or JSON | Unit tests: `spec25-trace.test.ts` (including the no-personal-data assertion) and the `trace/` suite. Live: the upload timings in [the story](docs/debugging-story.md#the-upload-that-held-up-the-caller) were read off the recorded spans |
@@ -392,9 +392,9 @@ telnyx-edge secrets add TELNYX_PUBLIC_KEY "$(curl -s -H "Authorization: Bearer $
 #    must outlive a short command timeout; killing it does not abort the deploy)
 cd backend && npm install && npx tsc --noEmit && npm test && telnyx-edge ship && cd ..
 
-# 2b. Trace reference (after the backend ships: it reads the actor the backend
-#     owns; ships no actor class itself). Verify with
-#     `curl -sS https://<your-trace-url>/health/liveness` and open
+# 2b. Trace reference — 14 unit tests + typecheck (after the backend ships: it
+#     reads the actor the backend owns; ships no actor class itself). Verify
+#     with `curl -sS https://<your-trace-url>/health/liveness` and open
 #     /trace/<a conversation id> while a call runs.
 cd trace && npm install && npm test && npm run typecheck && telnyx-edge ship && cd ..
 
@@ -402,11 +402,12 @@ cd trace && npm install && npm test && npm run typecheck && telnyx-edge ship && 
 cd watchdog && npm install && npm test && npm run typecheck && telnyx-edge ship && cd ..
 curl "https://<your-watchdog-url>/start"          # idempotent; arms the 20 s alarm
 
-# 4. Assistants: validate both graphs offline, then deploy idempotently
-#    (secret -> MCP server -> hangup tool -> care assistant -> main assistant;
-#    the main flow's hand-over edges need the care assistant's id), never
-#    duplicates
+# 4. Assistants: run the 79 unit tests, validate both graphs offline, then
+#    deploy idempotently (secret -> MCP server -> hangup tool -> care
+#    assistant -> main assistant; the main flow's hand-over edges need the
+#    care assistant's id), never duplicates
 export TELNYX_API_KEY=... MCP_TOKEN=...
+node --experimental-strip-types --test assistant/tests/*.test.ts
 node --experimental-strip-types assistant/validate.ts
 node --experimental-strip-types assistant/deploy.ts --dry-run
 node --experimental-strip-types assistant/deploy.ts
