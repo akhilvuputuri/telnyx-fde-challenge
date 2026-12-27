@@ -379,5 +379,5 @@ first ask, asking again, and person first): "nothing else" plus the spec-34
 sentence in the edge prompt 90/90; "nothing else" without that sentence
 72/90. The fix: the care edge declared first in every step (a `validate.ts`
 rule and a test hold it), the measured rule ending, and the care desk's
-very-next-action ticket with no tracking-number ask. chat rounds: TO BE
-ADDED. voice retest: TO BE ADDED.
+very-next-action ticket with no tracking-number ask. The live results
+are still to be added: chat rounds: TO BE ADDED. voice retest: TO BE ADDED.
