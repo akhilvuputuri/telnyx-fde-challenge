@@ -303,3 +303,81 @@ The review of the split found two more bugs before release, each fixed with a fa
 
 Four more tickets, same measurement: the next tool call took 579, 385, 413 and 467 ms — while the puts were
 still slow, 3,151, 1,959, 1,950 and 1,939 ms. Storage did not get faster; the caller stopped waiting on it.
+
+## The hand-over that was only announced
+
+**Specs 33 to 35.** A browser voice call (call D, 27 December 2026) made the
+whole failure visible: the caller asked for a ticket mid-booking, the main
+assistant said "I'm passing you to the care desk now" — and stayed. The
+caller never reached the care desk. Every chat test passed, including the
+ones written for the hand-over.
+
+### Why chat could not see it
+
+On calls an LLM edge is offered to the model as a tool (`transition__<edge
+id>`) that must be selected in the same turn as the reply; on chat, Telnyx
+judges edges in a separate call after the reply. The chat scenarios assert on
+the conversation's recorded assistants and tool calls, and those all move
+correctly when a rule is only announced: the reply itself looked right, so
+nothing failed offline. The chat tests could not test a mechanism chat does
+not have.
+
+### Two wordings that did not hold
+
+The first spec-33 wording ("…in that same reply select the routing option
+that hands the caller to the care desk") held on chat — 15/16, then 16/16 —
+but its one chat failure invented a slot id "care_desk" for
+`confirm_reschedule`, and on the live call the announce-only shape remained.
+Wording B ("…call the transition tool for the care desk when you have one")
+was picked by replays with the real call tools and went live — and chat got
+worse: 15/16 and then 13/16. The shared rule had come to name a tool that
+exists only on calls, and the chat model improvised: a tool named "None", or
+an empty slot id, and once the hand-over was late, no ticket at all. Spec 34
+then moved the call-only half out of the shared rule and into the care
+edges' prompt, which only calls see, and live chat measured 15/16, 13/16,
+15/16: the booking-tool misuse was gone, but the hand-over reply still
+carried a question of main's own, the hand-over still landed a turn late,
+and the care desk still asked for a tracking number.
+
+### Why the direct replays misled
+
+Spec 33's replays sent plain-text histories — no tool calls in the history,
+no edges offered as tools — so they could not show call-shaped behaviour, and
+they understated the problem. Spec 34's direct replays fixed that much (real
+tool definitions, histories that include tool calls) and picked wording B on
+their numbers, but replays are not calls: the three leftovers never appeared
+in them either. They only showed up when the variants ran on throwaway copies
+of both assistants through Telnyx's own chat API (deleted afterwards).
+
+### The two causes
+
+- The late hand-over was ours, not the platform's. On chat every LLM edge
+  gets a verdict and the first true one in declaration order wins, and
+  "raise a ticket, I need a delivery next week" also satisfies "wants to
+  move the parcel" — which was declared before the hand-over edge. The
+  earlier docs blamed Telnyx's judging; it was our edge order.
+- One instruction read on both channels named something that exists on one
+  channel only: the transition tool. And on the reply side, the rule's
+  ending let the model treat the announcement as a completed task and add
+  its own question, which on chat kept the edge verdict false for a turn.
+
+### What was measured
+
+Variants on real assistant copies over the chat API:
+
+| Variant | Result |
+|---|---|
+| Spec 34 rule | main's hand-over reply asked a question in 4 of 20 |
+| Rule ending "and nothing else: no question, no offer, no other option." | 0 of 40 (20 of them with one more sentence after it) |
+| Care desk step as in spec 34 | ticket on the turn the problem was given, 9 of 10 |
+| Care desk step: ticket the very next action, no tracking question | 20 of 20 |
+| Ticket asked mid-booking, care edge listed last (as it was) | handed over on that turn, 12 of 20 |
+| Same, care edge listed first | 20 of 20 |
+
+Call replays (the model called directly with the edges as tools, 30 each for
+first ask, asking again, and person first): "nothing else" plus the spec-34
+sentence in the edge prompt 90/90; "nothing else" without that sentence
+72/90. The fix: the care edge declared first in every step (a `validate.ts`
+rule and a test hold it), the measured rule ending, and the care desk's
+very-next-action ticket with no tracking-number ask. chat rounds: TO BE
+ADDED. voice retest: TO BE ADDED.

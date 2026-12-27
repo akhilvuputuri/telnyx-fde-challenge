@@ -12,7 +12,7 @@ locally installed dev tool the typecheck reuses is
 - `validate.ts` — offline checks for both graphs; runs before every deploy.
 - `deploy.ts` — idempotent deploy (secret → MCP server → hangup tool → care assistant → main assistant) or `--dry-run`; importable, with an injectable fetch for tests.
 - `chat-test.ts` — scripted chat conversations with tool-level assertions; each turn goes to the assistant the conversation is on.
-- `tests/` — `node:test` suites: deploys against a stubbed API, the chat-test pairing rules, the spec-14 hardening (tightened verify_caller LLM edges, isolation scenario), the spec-15 rules (hotline_* extra_meta names, reserved-key validation, no follow-up promises), the spec-21 rules (the shared human/ticket condition, the reschedule node's care offer, scenario 10), the spec-22 rules (the caller's-own-farewell goodbye condition, the early-goodbye rule, scenario 11), the spec-23 rules (the verified expression edges out of intent, the booking rules, scenario 12), the spec-24 rules (one COMPANY_FACTS source, the hours-reply helper, scenarios 5 and 11 must give the hours), the spec-27 rules (the care assistant and flow, the hand-over edges, tool scoping across the two assistants, the chat-test care checks, scenarios 6/10/13), and the spec-33 rules (the hand-over rule names no tool or routing option, every hand-over edge carries the call-only select sentence, the care desk makes the ticket at once without posing as human, scenario 14).
+- `tests/` — `node:test` suites: deploys against a stubbed API, the chat-test pairing rules, the spec-14 hardening (tightened verify_caller LLM edges, isolation scenario), the spec-15 rules (hotline_* extra_meta names, reserved-key validation, no follow-up promises), the spec-21 rules (the shared human/ticket condition, the reschedule node's care offer, scenario 10), the spec-22 rules (the caller's-own-farewell goodbye condition, the early-goodbye rule, scenario 11), the spec-23 rules (the verified expression edges out of intent, the booking rules, scenario 12), the spec-24 rules (one COMPANY_FACTS source, the hours-reply helper, scenarios 5 and 11 must give the hours), the spec-27 rules (the care assistant and flow, the hand-over edges, tool scoping across the two assistants, the chat-test care checks, scenarios 6/10/13), the spec-33 rules (the hand-over rule names no tool or routing option, every hand-over edge carries the call-only select sentence, the care desk makes the ticket at once without posing as human, scenario 14), and the spec-35 rules (the care edge is the first LLM edge of every step, enforced by a validate.ts rule).
 
 ```mermaid
 flowchart TD
@@ -285,51 +285,69 @@ that care is on record right after the asking turn, and that the main
 assistant's reply on that turn carries no question mark — so a relapse fails
 the suite instead of waiting for a live call to show it.
 
-## The hand-over wording, split by channel (spec 33)
+## The hand-over wording (specs 33 to 35)
 
-Two live voice calls (27 December 2026) split the earlier failure in two.
-Call C: the care desk refused to book a slot (it has no booking tools), told a
-caller who had just asked for a person "I'm here to help you personally", and
-asked for a tracking number twice instead of making the ticket; no ticket was
-made. Call D: the main assistant said "I'm passing you to the care desk now"
-and stayed — on calls an LLM edge is a tool (`transition__<edge id>`) the
-model must select in the same turn as its reply, and the spec-29 rule said
-"nothing else", which reads as announce-only.
+The hand-over failed in two ways on calls: a browser voice call (call D, 27
+December 2026) heard the main assistant say "I'm passing you to the care desk
+now" and then stay — on calls an LLM edge is a tool (`transition__<edge id>`)
+the model must select in the same turn as its reply, and the spec-29 rule
+("nothing else") read as announce-only. The first spec-33 wording ("select
+the routing option") held on chat — rounds of 15/16 and then 16/16 — but its
+one failure called `confirm_reschedule` with the invented slot id
+"care_desk". Wording B then named the transition tool in the shared rule, and
+live chat got worse: 15/16, then 13/16 — the model there has no transition
+tool, so it called a tool named "None" or an empty slot id, and once the
+hand-over was late, no ticket was made.
 
-Wording B ("…in that same reply call the transition tool for the care desk
-when you have one…") shipped and live chat got worse: 15/16, then 13/16. The
-cause is channel-shaped: one instruction, read on both channels, named
-something that exists on one. On calls each LLM edge is offered to the model
-as a tool whose description is the edge prompt; on chat the assistant never
-sees edge prompts (a separate call judges them), so the main assistant called
-a tool named "None", or `confirm_reschedule` with the invented slot id
-"care_desk", and once the hand-over was late no ticket was made at all (one
-care-desk failure asked for a tracking number before making the ticket). The
-spec-33 replays used plain-text histories and understated the problem; replays
-are not calls.
+After spec 34 split the instruction by channel (the call-only sentence moved
+into the care edges' prompt, which the assistant never sees on chat — the
+separate judging call does), live chat measured 15/16, 13/16, 15/16: the
+booking-tool misuse was gone, but three leftovers stayed — the hand-over
+reply carried a question of main's own, the hand-over landed a turn late, and
+the care desk asked for a tracking number. Direct replays to the model showed
+none of this, so the variants were measured on throwaway copies of both
+assistants through Telnyx's own chat API (deleted afterwards):
 
-The fix splits the instruction by channel. Four designs were replayed with
-the real tool definitions and histories that include tool calls, 30 each for
-first ask, asking again, and person first:
+| Variant, chat API on real assistant copies | Result |
+|---|---|
+| Spec 34 rule | main's hand-over reply asked a question in 4 of 20 |
+| Rule ending "and nothing else: no question, no offer, no other option." | 0 of 40 (20 of them with one more sentence after it) |
+| Care desk step as in spec 34 | ticket on the turn the problem was given, 9 of 10 |
+| Care desk step below | 20 of 20 |
+| Ticket asked mid-booking, care edge listed last (as now) | handed over on that turn, 12 of 20 |
+| Same, care edge listed first | 20 of 20 |
 
-| Design | Calls: handed over | Chat: one sentence, no tool |
-|---|---|---|
-| Spec 29 wording | 60/90 | 90/90 |
-| Wording B (live) | 89/90 | 88/90, but live chat failed as above |
-| No tool mentioned in the rule | 71/90 | 90/90 |
-| Same, plus the sentence in the care edges' prompt | 88/90 | 90/90 |
+Call replays (the model called directly with the edges as tools, 30 each for
+first ask, asking again, and person first): "nothing else" plus the spec-34
+sentence in the edge prompt 90/90; "nothing else" without that sentence
+72/90 — the sentence stays in the prompt. Two causes, now fixed:
 
-So `MAIN_PROMISE_RULE` ends at "with no question, no offer and no other
-option." — it names no tool or routing option. The call-only half lives in
-the shared `isHuman` edge prompt, which only calls see: "Select this in the
-same reply that tells the caller they are being passed to the care desk:
-saying it without selecting this leaves the caller stranded." `c_care` now
-says a ticket needs only a reason and a one-line problem (the tool has no
-tracking number field). Chat judges edges separately after the reply, so no
-chat test can catch the call half; the wording tests in
-`tests/spec33.test.ts` are the guard, and scenario 10 still fails when a
-booking tool is called with a slot id no `list_delivery_slots` result
-offered. Chat scenario 14 replays call C end to end.
+- The late hand-over was our edge order, not the platform's judging: on chat
+  every LLM edge gets a verdict and the first true one in declaration order
+  wins, and "raise a ticket, I need a delivery next week" also satisfies
+  "wants to move the parcel", which was declared before the care edge. Every
+  main step now declares its care edge first (a `validate.ts` rule and
+  `tests/spec35.test.ts` enforce it).
+- The question on the hand-over reply went away with the measured rule
+  ending: `MAIN_PROMISE_RULE` and `n_reschedule` end with "and nothing else:
+  no question, no offer, no other option." — still no tool or routing option
+  named, and never "the hand-over happens by itself".
+- The care desk's tracking-number ask went away in its step: `c_care` makes
+  `create_escalation_ticket` the very next action after a described problem,
+  before any question or lookup, and says a ticket has no tracking number to
+  ask for; `CARE_DESK_RULES` limit `get_parcel_status` to a caller who asks
+  where a parcel is and has already named it — a complaint or damage needs a
+  ticket, not a lookup.
+
+For the record, spec 34's replay table (real call tools, 30 each for first
+ask, asking again, person first): spec-29 wording 60/90 on calls and 90/90 on
+chat; wording B 89/90 on calls, 88/90 on chat, but live chat failed as
+above; no tool in the rule 71/90 and 90/90; plus the sentence in the care
+edges' prompt 88/90 and 90/90. Chat judges edges separately after the reply,
+so no chat test can catch the call half; the wording tests in
+`tests/spec33.test.ts` are the guard, scenario 10 still fails when a booking
+tool is called with a slot id no `list_delivery_slots` result offered, and
+chat scenario 14 replays call C end to end.
 
 ## Tool scoping, measured
 
@@ -358,7 +376,7 @@ node --experimental-strip-types assistant/deploy.ts
 node --experimental-strip-types assistant/chat-test.ts
 
 # deploys against a stubbed API, plus the chat-test pairing rules
-node --experimental-strip-types --test assistant/tests/deploy.test.ts assistant/tests/pairing.test.ts assistant/tests/spec14.test.ts assistant/tests/spec15.test.ts assistant/tests/spec21.test.ts assistant/tests/spec22.test.ts assistant/tests/spec23.test.ts assistant/tests/spec24.test.ts assistant/tests/spec27.test.ts assistant/tests/spec29.test.ts assistant/tests/spec33.test.ts
+node --experimental-strip-types --test assistant/tests/deploy.test.ts assistant/tests/pairing.test.ts assistant/tests/spec14.test.ts assistant/tests/spec15.test.ts assistant/tests/spec21.test.ts assistant/tests/spec22.test.ts assistant/tests/spec23.test.ts assistant/tests/spec24.test.ts assistant/tests/spec27.test.ts assistant/tests/spec29.test.ts assistant/tests/spec33.test.ts assistant/tests/spec35.test.ts
 
 # typecheck (root tsconfig covers assistant/)
 npx -p typescript tsc --noEmit

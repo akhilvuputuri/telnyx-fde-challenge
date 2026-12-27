@@ -43,9 +43,13 @@ This page is the short list, in plain sentences.
   assistant with it answered `422`. The care desk runs `zai-org/GLM-5.2`;
   `GLM-5.3-Flash` is on the assistants' list and runs the main flow.
 - **On chat, LLM edges are judged in a separate call after each reply.** That is
-  the mechanism behind the early goodbyes and the late hand-overs: the goodbye
-  edge fired as soon as the task was done ("has nothing further", spec 22), and
-  the hand-over edge waited on a reply that ended in a question (spec 29). (The
+  the mechanism behind the early goodbyes: the goodbye edge fired as soon as the
+  task was done ("has nothing further", spec 22), and the early goodbyes remain a
+  judging limit. The late hand-over looked like the same limit but was our own
+  edge order: every LLM edge is judged and the first true one in declaration order
+  wins, and "raise a ticket, I need a delivery next week" also satisfied "wants to
+  move the parcel", which was declared before the hand-over edge. Spec 35 declares
+  the care edge first in every step, with a `validate.ts` rule and a test. (The
   opening-hours failure of spec 24 had a different cause: the company facts
   lived only in the FAQ step's prompt, so the intent step could not answer
   them.) After the spec-29 wording change the judging chose wrong in 3 of 60

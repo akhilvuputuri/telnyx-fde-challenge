@@ -464,11 +464,17 @@ to this scheme — files, dates and order unchanged.
   Over chat, Telnyx judges LLM edges in a separate call after each reply, and after
   the spec-29 wording change it chose wrong in 3 of 60 live runs (2 early goodbyes,
   1 hand-over a turn late; the four rounds were 15/15, 15/15, 14/15, 13/15 — 57 of
-  60). The early goodbye was not seen in the five browser voice calls, which were
-  all before the care desk existed; the hand-over itself has not been tested by
-  voice. Stored-variable routing only works on voice, so chat conversations route
-  via these LLM edges, which are less deterministic than the expression edges by
-  nature (see [`docs/platform-notes.md`](docs/platform-notes.md)).
+  60). The early goodbyes remain a judging limit. The turn-late hand-over was not
+  the platform's judging: the first true LLM edge in declaration order wins, and
+  "wants to move the parcel" was declared before the hand-over edge, so "raise a
+  ticket, I need a delivery next week" took the wrong edge — spec 35 declares the
+  care edge first in every step, enforced by a `validate.ts` rule (see
+  [`assistant/README.md`](assistant/README.md)). The early goodbye was not seen in
+  the five browser voice calls, which were all before the care desk existed; the
+  hand-over itself has not been tested by voice. Stored-variable routing only works
+  on voice, so chat conversations route via these LLM edges, which are less
+  deterministic than the expression edges by nature (see
+  [`docs/platform-notes.md`](docs/platform-notes.md)).
 - **MCP tools are not scoped per workflow node.** Measured: `tools_mode: "replace"` with no tools
   still ran the MCP tool, 3 of 3. The backend refuses parcel tools until the caller is verified
   instead, and spec 27 moved the ticket tool onto a second assistant whose `allowed_tools` are the
