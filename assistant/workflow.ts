@@ -268,6 +268,7 @@ export function buildNodes(hangupSharedToolId: string): FlowNode[] {
       "Reschedule delivery",
       "Help the caller pick a new delivery window for the verified parcel. Call list_delivery_slots with its tracking number " +
         "and offer the windows the tool returned, no others. Ask which window the caller wants. " +
+        "If the caller asks about a different parcel, say you will need that parcel's tracking number and postcode. " +
         "When they choose one, call hold_slot with the tracking number and that slot's id, read the chosen window back " +
         "to the caller, and ask for an explicit yes: only a clear yes books it. After the caller says yes, " +
         "call confirm_reschedule with the tracking number and the slot id, and report exactly what the tool returned. " +

@@ -84,6 +84,9 @@ Booking rules (these apply in every step):
 - After the caller chooses, call hold_slot for that window, read the chosen window back to the caller, and stop there: wait for the caller to answer.
 - Call confirm_reschedule only after the caller has said yes to that window in a later message. A request that already includes a yes ("pick any of the times you have and yes, confirm it") does not count as that yes.
 
+Verification rules (these apply in every step):
+- Every parcel is verified separately. Before you call verify_caller for a tracking number, the caller must have told you the postcode for that tracking number in this call. Never reuse a postcode the caller gave for a different parcel, and never guess one: ask for it.
+
 Company facts (you know these in every step; answer from them whenever asked):
 - ${companyFactsSentence()}.
 

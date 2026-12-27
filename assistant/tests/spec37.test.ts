@@ -1,14 +1,18 @@
 // Spec 37 tests (assistant side): mid-reschedule the caller can switch to a
 // different parcel, so n_reschedule gets the LLM edge to n_verify_other that
 // n_faq and n_service already had — the live call stayed in n_reschedule and
-// the assistant verified MP1003 with the first parcel's postcode. The
-// instruction-side tests live below, with the rule that keeps every parcel on
-// its own postcode.
+// the assistant verified MP1003 with the first parcel's postcode. Because MCP
+// tools are callable in every step, the rule that a parcel is verified with
+// its own postcode lives in the base instructions, not in a step.
 
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { CARE_ASSISTANT_ID_PLACEHOLDER } from "../config.ts";
+import {
+  BASE_INSTRUCTIONS,
+  CARE_ASSISTANT_ID_PLACEHOLDER,
+  CARE_INSTRUCTIONS,
+} from "../config.ts";
 import { buildConversationFlow, N } from "../workflow.ts";
 import { validateConversationFlow, validateEdgeOrder } from "../validate.ts";
 
@@ -63,4 +67,32 @@ test("the main graph is 11 nodes / 37 edges and validates clean", () => {
   assert.equal(flow.edges.length, 37, "37 edges");
   assert.deepEqual(validateConversationFlow(flow), []);
   assert.deepEqual(validateEdgeOrder(flow), []);
+});
+
+test("BASE_INSTRUCTIONS carries the per-parcel postcode rule", () => {
+  assert.match(BASE_INSTRUCTIONS, /Every parcel is verified separately\./);
+  assert.match(
+    BASE_INSTRUCTIONS,
+    /the caller must have told you the postcode for that tracking number in this call\./,
+  );
+  assert.match(
+    BASE_INSTRUCTIONS,
+    /Never reuse a postcode the caller gave for a different parcel, and never guess one: ask for it\./,
+  );
+  // Spec 33's lesson: a rule in the shared instructions names no routing
+  // option or transition tool beyond the tools the rule itself is about.
+  assert.doesNotMatch(BASE_INSTRUCTIONS, /verify_other|n_reschedule|transition/i);
+});
+
+test("the care assistant's instructions do not carry the postcode rule", () => {
+  assert.doesNotMatch(CARE_INSTRUCTIONS, /Every parcel is verified separately/);
+});
+
+test("the reschedule step asks for the new parcel's tracking number and postcode", () => {
+  const reschedule = flow.nodes.find((n) => n.id === N.reschedule);
+  assert.ok(reschedule !== undefined && reschedule.type === "prompt", "n_reschedule is a prompt node");
+  assert.match(
+    reschedule.instructions,
+    /If the caller asks about a different parcel, say you will need that parcel's tracking number and postcode\./,
+  );
 });
