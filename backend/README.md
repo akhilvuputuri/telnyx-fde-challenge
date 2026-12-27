@@ -161,52 +161,83 @@ bound as `CASE_FILES` in `telnyx.toml`. Object storage rather than KV or
 actor state, because the file is written once, read by people, and kept
 after the call state is gone — it is never queried or updated.
 
-The write path is an outbox. `ensureTicket` — which the
-`create_escalation_ticket` tool reaches for its one ticket per
-conversation — stores the pending case file (ticket id, created-at,
-conversation id, reason, summary, the verified tracking number if this
-conversation verified one, and the `parcel-trace` URL for the call) in the
-same storage write that stores the ticket id, then sets an alarm for now.
-The alarm writes `cases/<ticket_id>.json` (content type
-`application/json`) and clears the pending entry. A failure keeps the
-entry and retries with backoff — 5 s, 30 s, 2 min, then every 10 min, at
-most 24 h from creation, after which it logs `case_file_gave_up` and stops.
-One storage span per attempt — `ok` or `error`, with the `CASE_FILES.put`
-timing, and none of the file's content — lands in the conversation's
-trace; a failed attempt spans the fixed code `storage_error`, never the
-raw storage error (the trace page is public, so the message — which can
-name the bucket — stays in the log lines).
+**Why there are two actors.** Measured live on 27 December 2026, over four
+tickets, the object-storage `put` inside the `CallSession` alarm and the next
+tool call of the same conversation:
 
-After the storage wait the alarm reads the state again and changes only
-the pending entry, and only if it still belongs to the same ticket. The
-execution model (stateful-actors docs, guarantee 2) promises one call at
-a time per instance — "await yields the thread, but the next call still
-won't start until your method returns" — so per the docs that interleaving
-cannot happen; the re-read is defence in depth and the handler
-re-checking state before applying effects, which the alarms page asks
-for. If the alarm could not be scheduled at all (the ticket is stored,
-nothing retries), a repeated `create_escalation_ticket` re-arms it.
+| | ticket 1 | 2 | 3 | 4 |
+|---|---|---|---|---|
+| object storage `put` in the `CallSession` alarm | 3,445 ms | 1,933 | 1,924 | 1,919 |
+| next tool call of the same conversation | 3,379 ms | 1,751 | 1,743 | 1,741 |
+
+Before the change `create_escalation_ticket` took 77 ms on the server. An
+actor runs one method at a time, an alarm included, so everything the caller
+does next queues behind the upload, and the tool's own span write waits its
+full 250 ms. The slow work was in the wrong actor; a shorter timeout would
+only hide that. Since spec 31 the write path is two actors:
+
+- **`CallSession`** (one per conversation) keeps the outbox: `ensureTicket`
+  — which the `create_escalation_ticket` tool reaches for its one ticket
+  per conversation — stores the pending case file (ticket id, created-at,
+  conversation id, reason, summary, the verified tracking number if this
+  conversation verified one, and the `parcel-trace` URL for the call) in
+  the same storage write that stores the ticket id, then sets an alarm for
+  now. Its alarm only hands the entry to `CaseWriter.enqueue` and clears it
+  when that is acknowledged; a failed hand-off keeps the entry and retries
+  with the same backoff as the put itself, and past 24 h logs
+  `case_file_handoff_gave_up` and stops. If the alarm could not be
+  scheduled at all (the ticket is stored, nothing retries), a repeated
+  `create_escalation_ticket` re-arms it.
+- **`CaseWriter`** (type `CaseWriter`, binding `CASE_WRITER`) is one
+  instance per ticket id — the instance named by the ticket id. Its
+  `enqueue` stores the entry, arms the writer's alarm for now, is
+  idempotent for the same ticket, and returns at once: the bucket is never
+  touched on the hand-off path. Its alarm does the `put`, retries with
+  backoff — 5 s, 30 s, 2 min, then every 10 min, at most 24 h from
+  creation, after which it logs `case_file_gave_up` and stops — and clears
+  the entry; that is the code moved out of `CallSession`, not copied. After
+  success it keeps only a small `stored` marker, not the caller's text, so
+  a redelivered enqueue (a session crash between the acknowledgement and
+  the clear) cannot schedule a second write. One storage span per attempt —
+  `ok` or `error`, with the `CASE_FILES.put` timing, and none of the file's
+  content — is reported back through `CallSession.recordSpan`; losing a
+  span never causes a second write. A failed attempt spans the fixed code
+  `storage_error`, never the raw storage error (the trace page is public,
+  so the message — which can name the bucket — stays in the log lines).
+
+After the storage wait the writer's alarm reads its state again and
+changes only the pending entry, and only if it still belongs to the same
+ticket. The execution model (stateful-actors docs, guarantee 2) promises
+one call at a time per instance — "await yields the thread, but the next
+call still won't start until your method returns" — so per the docs that
+interleaving cannot happen; the re-read is defence in depth and the
+handler re-checking state before applying effects, which the alarms page
+asks for.
 
 So the caller never waits for object storage (the tool replies with the
-ticket id before any bucket call), and a storage outage never fails a
-ticket: the worst a bucket outage can do is make the file late — or, past
-24 h, never, with the giving-up logged. Repeating
-`create_escalation_ticket` returns the same ticket id, adds no second
-pending entry, and never rewrites a stored file.
+ticket id before any bucket call), and neither does the conversation's own
+actor: while the bucket write runs in the ticket's `CaseWriter`,
+`isVerifiedForParcel` and a repeated `ensureTicket` on the session answer
+at once. A storage outage never fails a ticket: the worst a bucket outage
+can do is make the file late — or, past 24 h, never, with the giving-up
+logged (at the writer's put, or at the session if the hand-off itself
+could not be delivered). Repeating `create_escalation_ticket` returns the
+same ticket id, adds no second pending entry, and never rewrites a stored
+file.
 
 **The binding was unproven when written.** The Telnyx docs show
 `[storage.cloudstorage.*]` bindings used from function code (`env.<BINDING>`
-in the fetch handler); this code reaches the bucket from inside a Stateful
-Actor's `alarm()` through `this.env`. That path was unproven when this was
-written: the reviewer should exercise it live (deploy, then
+in the fetch handler); the `CaseWriter` reaches the bucket from inside a
+Stateful Actor's `alarm()` through `this.env`. That path was unproven when
+this was written: the reviewer should exercise it live (deploy, then
 `create_escalation_ticket` and `GET /cases/<ticket_id>`). If the binding is
-not injected into the actor's env, the alarm logs
+not injected into the actor's env, the writer's alarm logs
 `case_file_retry`/`case_file_gave_up` and the ticket itself still stands.
 
 ## Layout
 
 ```
-telnyx.toml            umbrella manifest: 5 [[actors]] bindings +
+telnyx.toml            umbrella manifest: 6 [[actors]] bindings +
                        [storage.kv.FLAGS] + [storage.cloudstorage.CASE_FILES]
 telnyx-env.d.ts        generated by `telnyx-edge types`
 src/index.ts           routing only; re-exports the actor classes
@@ -233,9 +264,11 @@ src/trace.ts           span recording helpers: the 250 ms cap on the tool
                        path, the webhook's parallel write, trace_dropped
                        logging; recording never fails a response
 src/actors/*.ts        Parcel, DeliverySlot, CallerProfile, CallSession
-                       (verified parcel + ticket + case-file outbox + alarm +
-                       call-trace spans, shared with the trace/ reference),
-                       Metrics
+                       (verified parcel + ticket + case-file outbox + hand-off
+                       alarm + call-trace spans, shared with the trace/
+                       reference), CaseWriter (one per ticket id: the
+                       object-storage put with its retries, span reported
+                       through CallSession.recordSpan), Metrics
 tests/*.test.ts        node:test suite; tests/fakes.ts hosts the REAL actor
                        classes over an in-memory ctx/storage + alarm
 ```
@@ -244,7 +277,7 @@ tests/*.test.ts        node:test suite; tests/fakes.ts hosts the REAL actor
 
 ```bash
 npm install          # once
-npm test             # node --test tests/*.test.ts (~177 tests, <5 s)
+npm test             # node --test tests/*.test.ts (~198 tests, <5 s)
 npx tsc --noEmit     # strict typecheck (src + tests)
 ```
 
