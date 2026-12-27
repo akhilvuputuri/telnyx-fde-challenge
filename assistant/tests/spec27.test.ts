@@ -267,8 +267,10 @@ test("the main assistant cannot create tickets and says it is passing the caller
   const nodes = buildNodes("<shared-tool-id>");
   const reschedule = nodes.find((n) => n.id === N.reschedule);
   assert.ok(reschedule !== undefined && reschedule.type === "prompt");
+  // The reschedule offer stands for the unavailable case; the one-sentence
+  // rule applies once the caller asks (spec 29).
   assert.match(reschedule.instructions, /reply with only the one short sentence/);
-  assert.doesNotMatch(reschedule.instructions, /offer to (?:pass|raise)/i);
+  assert.match(reschedule.instructions, /offer to pass the caller to the care desk instead/);
 });
 
 // ---- tool scoping and both flows under validate (spec 27, part 3) ----

@@ -3,8 +3,10 @@
 // then asked its own question — on chat the LLM edge is judged after the
 // reply, so the question kept the conversation on the main assistant and the
 // caller had to ask twice. The promise rule now allows exactly one short
-// sentence (no question, no offer, in every step), the reschedule node must
-// not contradict it, and the isHuman condition judges the caller's own most
+// sentence (no question, no offer, in every step): the reschedule node keeps
+// its offer for the case where a tool says rescheduling is unavailable — a
+// caller who has not asked for anything — and hands over in one sentence only
+// once the caller asks. The isHuman condition judges the caller's own most
 // recent message whatever the assistant replied.
 
 import test from "node:test";
@@ -44,13 +46,17 @@ test("every isHuman edge judges the caller's message, not the assistant's reply"
   }
 });
 
-test("the reschedule node does not promise, ask, or offer around the hand-over", () => {
+test("the reschedule node offers the care desk when a tool says unavailable, then hands over once asked", () => {
   const nodes = new Map(buildNodes("tool-<shared>").map((n) => [n.id, n]));
   const reschedule = nodes.get(N.reschedule)!;
   const text = reschedule.type === "prompt" ? reschedule.instructions : "";
-  // No contradiction: no offer, no question on the hand-over path.
-  assert.doesNotMatch(text, /offer to (?:pass|raise)/i);
-  assert.match(text, /reply with only the one short sentence/);
+  // The offer stays (review of spec 29): a caller whose reschedule failed is
+  // offered the care desk — that caller has not asked for anything yet, so
+  // removing the offer left them at a dead end. Once the caller asks for a
+  // ticket, a complaint, a human or a callback, the one-sentence rule takes
+  // over: no question, no offer.
+  assert.match(text, /say so and offer to pass the caller to the care desk instead/);
+  assert.match(text, /If the caller then asks for a ticket, a complaint, a human or a callback, reply with only the one short sentence/);
   // And the booking flow itself is unchanged.
   assert.match(text, /Ask which window the caller wants/);
 });

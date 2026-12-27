@@ -271,11 +271,15 @@ so that trailing question kept the conversation on the main assistant, and
 the caller had to ask twice. The promise rule now says exactly that: when
 the caller asks for a ticket, a complaint, a human or a callback, the reply
 is one short sentence saying they are being passed to the care desk, and
-nothing else — no question, no offer, no other option, in every step (the
-reschedule node's old "offer to pass the caller to the care desk instead"
-contradicted it and is gone). The `isHuman` edge condition now judges the
-caller's own most recent message by itself, whatever the assistant replied:
-asking for a ticket instead of continuing a booking counts, so the
+nothing else — no question, no offer, no other option, in every step. (The
+reschedule node's offer stays for the different caller who has not asked
+for anything: when a tool reports rescheduling unavailable, the caller is
+offered the care desk. That offer was never the problem — the question the
+main assistant tacked onto its hand-over reply was — and removing it would
+have left an unreschedulable caller at a dead end. Once the caller asks,
+the one-sentence rule takes over.) The `isHuman` edge condition now judges
+the caller's own most recent message by itself, whatever the assistant
+replied: asking for a ticket instead of continuing a booking counts, so the
 conversation moves on that turn. Chat scenarios 6 and 10 now assert both —
 that care is on record right after the asking turn, and that the main
 assistant's reply on that turn carries no question mark — so a relapse fails

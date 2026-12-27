@@ -271,7 +271,7 @@ export function buildNodes(hangupSharedToolId: string): FlowNode[] {
         "When they choose one, call hold_slot with the tracking number and that slot's id, read the chosen window back " +
         "to the caller, and ask for an explicit yes: only a clear yes books it. After the caller says yes, " +
         "call confirm_reschedule with the tracking number and the slot id, and report exactly what the tool returned. " +
-        "When a tool says rescheduling is unavailable, say so plainly and stop there; do not offer the caller an alternative. " +
+        "When a tool says rescheduling is unavailable, say so and offer to pass the caller to the care desk instead. " +
         "If the caller then asks for a ticket, a complaint, a human or a callback, reply with only the one short sentence that says " +
         "you are passing them to the care desk. " +
         "If any tool reports another problem, say what it said; never invent a booking.",

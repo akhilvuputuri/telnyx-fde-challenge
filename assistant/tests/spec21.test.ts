@@ -34,17 +34,18 @@ test("the shared isHuman condition covers ticket, complaint, callback and person
   }
 });
 
-test("the reschedule node does not contradict the one-sentence hand-over rule", () => {
+test("the reschedule node offers the care desk when rescheduling is off, then hands over in one sentence", () => {
   const nodes = new Map(buildNodes("tool-<shared>").map((n) => [n.id, n]));
   const reschedule = nodes.get(N.reschedule)!;
   assert.equal(reschedule.type, "prompt");
   const text = reschedule.type === "prompt" ? reschedule.instructions : "";
   assert.match(text, /says rescheduling is unavailable/);
-  // Spec 29: no offer, no trailing question — the caller asks, the main
-  // assistant hands over in one sentence.
-  assert.match(text, /say so plainly and stop there/);
-  assert.doesNotMatch(text, /offer to (?:pass|raise)/i);
+  // The offer is back (review of spec 29): a caller whose reschedule failed
+  // is offered the care desk — that caller has not asked for anything yet.
+  // Once the caller asks, the one-sentence rule takes over (spec 29).
+  assert.match(text, /say so and offer to pass the caller to the care desk instead/);
   assert.match(text, /reply with only the one short sentence/);
+  assert.ok(!/raise a ticket/i.test(text), "the main assistant cannot offer a ticket any more");
   // The node keeps its tool guidance; no forbidding instructions were added.
   assert.match(text, /[Cc]all list_delivery_slots/);
   assert.doesNotMatch(text, /do not call|never call|without calling/i);
