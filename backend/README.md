@@ -172,7 +172,20 @@ The alarm writes `cases/<ticket_id>.json` (content type
 entry and retries with backoff — 5 s, 30 s, 2 min, then every 10 min, at
 most 24 h from creation, after which it logs `case_file_gave_up` and stops.
 One storage span per attempt — `ok` or `error`, with the `CASE_FILES.put`
-timing, and none of the file's content — lands in the conversation's trace.
+timing, and none of the file's content — lands in the conversation's
+trace; a failed attempt spans the fixed code `storage_error`, never the
+raw storage error (the trace page is public, so the message — which can
+name the bucket — stays in the log lines).
+
+After the storage wait the alarm reads the state again and changes only
+the pending entry, and only if it still belongs to the same ticket. The
+execution model (stateful-actors docs, guarantee 2) promises one call at
+a time per instance — "await yields the thread, but the next call still
+won't start until your method returns" — so per the docs that interleaving
+cannot happen; the re-read is defence in depth and the handler
+re-checking state before applying effects, which the alarms page asks
+for. If the alarm could not be scheduled at all (the ticket is stored,
+nothing retries), a repeated `create_escalation_ticket` re-arms it.
 
 So the caller never waits for object storage (the tool replies with the
 ticket id before any bucket call), and a storage outage never fails a
