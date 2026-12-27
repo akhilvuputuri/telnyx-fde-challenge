@@ -1,10 +1,12 @@
-// Idempotent deploy of the Merlion Parcel hotline assistant, in order:
-// integration secret, MCP server, shared hangup tool, assistant.
+// Idempotent deploy of the Merlion Parcel hotline: integration secret, MCP
+// server, shared hangup tool, care assistant, main assistant.
 //
 // Finds each resource by its exact name and updates it in place, so running
-// this twice never duplicates anything. Prints resource ids only; the
-// secret's value is never printed or logged. --dry-run prints the payloads
-// without calling the API (the secret value is redacted there too).
+// this twice never duplicates anything. The care assistant is saved before
+// the main one, whose hand-over edges reference the care assistant by id.
+// Prints resource ids only; the secret's value is never printed or logged.
+// --dry-run prints the payloads without calling the API (the secret value is
+// redacted there too).
 //
 // Requires TELNYX_API_KEY for a real deploy and MCP_TOKEN when the
 // integration secret does not exist yet. validate.ts rules run first,
@@ -25,15 +27,19 @@ import { pathToFileURL } from "node:url";
 import {
   ASSISTANT_NAME,
   CARE_ASSISTANT_ID_PLACEHOLDER,
+  CARE_ASSISTANT_NAME,
   HANGUP_TOOL_NAME,
   MCP_SECRET_IDENTIFIER,
   MCP_SERVER_NAME,
+  CARE_ALLOWED_TOOLS,
+  MAIN_ALLOWED_TOOLS,
   assistantPayload,
+  careAssistantPayload,
   hangupToolPayload,
   mcpServerPayload,
 } from "./config.ts";
-import { validateConversationFlow, validateExtraMetaKeys } from "./validate.ts";
-import { buildConversationFlow } from "./workflow.ts";
+import { validateConversationFlow, validateExtraMetaKeys, validateToolScoping } from "./validate.ts";
+import { buildCareFlow, buildConversationFlow } from "./workflow.ts";
 
 const API_BASE = "https://api.telnyx.com/v2";
 
@@ -41,7 +47,8 @@ const API_BASE = "https://api.telnyx.com/v2";
 // payload shaped exactly like the real request bodies.
 const HANGUP_TOOL_ID = "tool-<assigned-by-ai-tools-api>";
 const MCP_SERVER_ID = "mcp-<assigned-by-mcp-servers-api>";
-const ASSISTANT_ID = "assistant-<assigned-by-assistants-api>";
+const CARE_ASSISTANT_ID = "assistant-<assigned-to-the-care-assistant>";
+const ASSISTANT_ID = "assistant-<assigned-to-the-main-assistant>";
 
 // ---- error type: failures are thrown, only main() turns them into exits ----
 
@@ -301,23 +308,23 @@ async function upsertHangupTool(ctx: Ctx): Promise<{ id: string; action: "create
 
 async function upsertAssistant(
   ctx: Ctx,
-  hangupId: string,
-  mcpId: string,
+  name: string,
+  buildPayload: () => Record<string, unknown>,
 ): Promise<{ id: string; action: "created" | "updated" }> {
   const rows = await listAll(ctx, "ai/assistants");
-  const found = findOne(rows, "name", ASSISTANT_NAME, "assistant");
-  const payload = assistantPayload(hangupId, mcpId, CARE_ASSISTANT_ID_PLACEHOLDER);
+  const found = findOne(rows, "name", name, "assistant");
+  const payload = buildPayload();
   if (found !== null) {
     const id = rowId("assistant", found);
     const out = await telnyx(ctx, "POST", `ai/assistants/${id}`, payload);
     if (!is2xx(out.status)) writeFailed("assistant", "update", out);
-    ctx.log("info", "assistant_updated", { id });
+    ctx.log("info", "assistant_updated", { id, name });
     return { id, action: "updated" };
   }
   const out = await telnyx(ctx, "POST", "ai/assistants", payload);
   if (!is2xx(out.status)) writeFailed("assistant", "create", out);
   const id = requiredId("assistant", out);
-  ctx.log("info", "assistant_created", { id });
+  ctx.log("info", "assistant_created", { id, name });
   return { id, action: "created" };
 }
 
@@ -335,11 +342,13 @@ export interface DeployIds {
   secretId: string;
   mcpServerId: string;
   hangupToolId: string;
+  careAssistantId: string;
   assistantId: string;
   actions: {
     secret: "reused" | "created";
     mcpServer: "created" | "updated";
     hangupTool: "created" | "updated";
+    careAssistant: "created" | "updated";
     assistant: "created" | "updated";
   };
 }
@@ -353,18 +362,27 @@ export async function runDeploy(opts: DeployOptions): Promise<DeployIds> {
   const secret = await ensureSecret(ctx, opts.mcpToken);
   const mcp = await upsertMcpServer(ctx);
   const hangup = await upsertHangupTool(ctx);
-  const assistant = await upsertAssistant(ctx, hangup.id, mcp.id);
+  // The care assistant is saved first: the main assistant's edges reference
+  // it by id, so the care id must exist before the main payload is sent.
+  const care = await upsertAssistant(ctx, CARE_ASSISTANT_NAME, () =>
+    careAssistantPayload(hangup.id, mcp.id),
+  );
+  const main = await upsertAssistant(ctx, ASSISTANT_NAME, () =>
+    assistantPayload(hangup.id, mcp.id, care.id),
+  );
   return {
     secretIdentifier: secret.identifier,
     secretId: secret.id,
     mcpServerId: mcp.id,
     hangupToolId: hangup.id,
-    assistantId: assistant.id,
+    careAssistantId: care.id,
+    assistantId: main.id,
     actions: {
       secret: secret.action,
       mcpServer: mcp.action,
       hangupTool: hangup.action,
-      assistant: assistant.action,
+      careAssistant: care.action,
+      assistant: main.action,
     },
   };
 }
@@ -386,44 +404,32 @@ function requireEnv(name: string, why: string): string {
 async function main(): Promise<void> {
   const dryRun = process.argv.slice(2).includes("--dry-run");
 
-  // 0. Offline validation of the exact graph that will be shipped, dry run
-  //    included: the placeholder tool id does not affect any rule. The
-  //    extra_meta keys are also checked here: the live API rejects reserved
-  //    names with a 400, so a deploy must never try to ship one.
-  const flow = buildConversationFlow(HANGUP_TOOL_ID, CARE_ASSISTANT_ID_PLACEHOLDER);
+  // 0. Offline validation of the exact graphs that will be shipped, dry run
+  //    included: the placeholder ids do not affect any rule. The extra_meta
+  //    keys are also checked here (the live API rejects reserved names with a
+  //    400, so a deploy must never try to ship one), and the two allowed_tools
+  //    lists together must cover all six tools with no unknown name.
+  const careFlow = buildCareFlow(HANGUP_TOOL_ID);
+  const mainFlow = buildConversationFlow(HANGUP_TOOL_ID, CARE_ASSISTANT_ID_PLACEHOLDER);
   const problems = [
-    ...validateConversationFlow(flow),
+    ...validateConversationFlow(mainFlow),
+    ...validateConversationFlow(careFlow),
     ...validateExtraMetaKeys(mcpServerPayload().extra_meta),
+    ...validateToolScoping(MAIN_ALLOWED_TOOLS, CARE_ALLOWED_TOOLS),
   ];
   if (problems.length > 0) {
     for (const p of problems) logValidationError(p);
     process.exit(1);
   }
-  defaultLog("info", "validated", { nodes: flow.nodes.length, edges: flow.edges.length });
+  defaultLog("info", "validated", {
+    main_nodes: mainFlow.nodes.length,
+    main_edges: mainFlow.edges.length,
+    care_nodes: careFlow.nodes.length,
+    care_edges: careFlow.edges.length,
+  });
 
   if (dryRun) {
-    console.log(
-      JSON.stringify(
-        {
-          note:
-            "dry-run payloads; ids shown as <...> placeholders are assigned by the API during the real deploy",
-          order: ["integration_secret", "mcp_server", "hangup_tool", "assistant"],
-          integration_secret: {
-            identifier: MCP_SECRET_IDENTIFIER,
-            type: "bearer",
-            token: "<redacted: read from MCP_TOKEN at deploy time>",
-          },
-          mcp_server: { id: MCP_SERVER_ID, ...mcpServerPayload() },
-          hangup_tool: { id: HANGUP_TOOL_ID, ...hangupToolPayload() },
-          assistant: {
-            id: ASSISTANT_ID,
-            ...assistantPayload(HANGUP_TOOL_ID, MCP_SERVER_ID, CARE_ASSISTANT_ID_PLACEHOLDER),
-          },
-        },
-        null,
-        2,
-      ),
-    );
+    console.log(JSON.stringify(dryRunPayload(), null, 2));
     return;
   }
 
@@ -439,6 +445,7 @@ async function main(): Promise<void> {
       log: defaultLog,
     });
     defaultLog("info", "deploy_done", {
+      care_assistant_id: ids.careAssistantId,
       assistant_id: ids.assistantId,
       mcp_server_id: ids.mcpServerId,
       hangup_tool_id: ids.hangupToolId,
@@ -459,6 +466,38 @@ async function main(): Promise<void> {
 
 function logValidationError(problem: string): void {
   defaultLog("error", "validate_failed", { problem });
+}
+
+// The dry-run output: the five payloads in deploy order (the care assistant
+// before the main one, whose hand-over edges reference the care id shown
+// here as a placeholder). Pure and exported for tests.
+export function dryRunPayload(): Record<string, unknown> {
+  return {
+    note:
+      "dry-run payloads; ids shown as <...> placeholders are assigned by the API during the real deploy",
+    order: [
+      "integration_secret",
+      "mcp_server",
+      "hangup_tool",
+      "care_assistant",
+      "assistant",
+    ],
+    integration_secret: {
+      identifier: MCP_SECRET_IDENTIFIER,
+      type: "bearer",
+      token: "<redacted: read from MCP_TOKEN at deploy time>",
+    },
+    mcp_server: { id: MCP_SERVER_ID, ...mcpServerPayload() },
+    hangup_tool: { id: HANGUP_TOOL_ID, ...hangupToolPayload() },
+    care_assistant: {
+      id: CARE_ASSISTANT_ID,
+      ...careAssistantPayload(HANGUP_TOOL_ID, MCP_SERVER_ID),
+    },
+    assistant: {
+      id: ASSISTANT_ID,
+      ...assistantPayload(HANGUP_TOOL_ID, MCP_SERVER_ID, CARE_ASSISTANT_ID_PLACEHOLDER),
+    },
+  };
 }
 
 const isMain =

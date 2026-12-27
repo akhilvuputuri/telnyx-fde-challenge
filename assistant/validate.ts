@@ -1,12 +1,17 @@
 // Offline workflow checks, run before every deploy (and on its own).
 //
-// It inspects the exact conversation_flow object that will be sent to the
-// API, with no network access, and exits 1 if any rule fails:
+// It inspects the exact conversation_flow objects that will be sent to the
+// API (the main assistant's and the care assistant's), with no network
+// access, and exits 1 if any rule fails:
 //   1. unique ids (nodes among themselves, edges among themselves, and no
 //      id shared between the two namespaces)
 //   2. start_node_id references a real node
-//   3. every edge leaves an existing node and targets an existing node
-//   4. every node is reachable from the start node
+//   3. every edge leaves an existing node and targets an existing node, or
+//      names another assistant it hands the conversation to (spec 27): the
+//      target must carry an assistant_id and a voice_mode of unified or
+//      distinct
+//   4. every node is reachable from the start node (assistant targets end
+//      the walk — the hand-over leaves this graph)
 //   5. speak nodes have exactly one outgoing default edge (extras, if any,
 //      must be llm)
 //   6. tool nodes either have no outgoing edges (terminal, e.g. hangup) or
@@ -20,6 +25,8 @@
 //      telnyx_* prefix; the live API rejects saving them with a 400) and
 //      extra_meta must be set at all — the conversation id reaches the
 //      backend through it
+//  11. the two allowed_tools lists together cover all six tools with no
+//      unknown name and no duplicate (spec 27)
 
 import { pathToFileURL } from "node:url";
 import {
@@ -32,8 +39,11 @@ import {
   isKnownVariable,
 } from "./workflow.ts";
 import {
+  ALL_TOOL_NAMES,
   CARE_ASSISTANT_ID_PLACEHOLDER,
+  CARE_ALLOWED_TOOLS,
   HANGUP_TOOL_ID_PLACEHOLDER,
+  MAIN_ALLOWED_TOOLS,
   SAFE_DEFAULT_VARIABLES,
   mcpServerPayload,
 } from "./config.ts";
@@ -247,18 +257,54 @@ export function validateExtraMetaKeys(
   return errors;
 }
 
+// Spec 27: every allowed_tools entry must name one of the six known tools,
+// lists must not repeat a name, and the two lists together must cover all six
+// tools — a tool no assistant is allowed to call would be unreachable, and a
+// misspelled name would silently restrict the wrong set.
+export function validateToolScoping(
+  main: readonly string[],
+  care: readonly string[],
+): string[] {
+  const errors: string[] = [];
+  const known = new Set<string>(ALL_TOOL_NAMES);
+  const check = (list: readonly string[], label: string): void => {
+    const seen = new Set<string>();
+    for (const name of list) {
+      if (!known.has(name)) errors.push(`${label}: unknown tool name "${name}"`);
+      if (seen.has(name)) errors.push(`${label}: tool name "${name}" is listed twice`);
+      seen.add(name);
+    }
+    if (seen.size === 0) errors.push(`${label}: must not be empty`);
+  };
+  check(main, "main assistant allowed_tools");
+  check(care, "care assistant allowed_tools");
+  const covered = new Set<string>([...main, ...care]);
+  for (const name of ALL_TOOL_NAMES) {
+    if (!covered.has(name)) {
+      errors.push(`no assistant is allowed to call "${name}"`);
+    }
+  }
+  return errors;
+}
+
 function main(): void {
-  const flow = buildConversationFlow(HANGUP_TOOL_ID_PLACEHOLDER, CARE_ASSISTANT_ID_PLACEHOLDER);
+  const mainFlow = buildConversationFlow(HANGUP_TOOL_ID_PLACEHOLDER, CARE_ASSISTANT_ID_PLACEHOLDER);
+  const careFlow = buildCareFlow(HANGUP_TOOL_ID_PLACEHOLDER);
   const problems = [
-    ...validateConversationFlow(flow),
+    ...validateConversationFlow(mainFlow),
+    ...validateConversationFlow(careFlow),
     ...validateExtraMetaKeys(mcpServerPayload().extra_meta),
+    ...validateToolScoping(MAIN_ALLOWED_TOOLS, CARE_ALLOWED_TOOLS),
   ];
   if (problems.length > 0) {
     for (const p of problems) console.error(`workflow invalid: ${p}`);
     process.exit(1);
   }
   console.log(
-    `workflow ok: ${flow.nodes.length} nodes, ${flow.edges.length} edges, start ${flow.start_node_id}`,
+    `workflow ok: main ${mainFlow.nodes.length} nodes / ${mainFlow.edges.length} edges` +
+      ` (start ${mainFlow.start_node_id}), care ${careFlow.nodes.length} nodes /` +
+      ` ${careFlow.edges.length} edges (start ${careFlow.start_node_id})` +
+      `, ${ALL_TOOL_NAMES.length} tools scoped across two assistants`,
   );
 }
 

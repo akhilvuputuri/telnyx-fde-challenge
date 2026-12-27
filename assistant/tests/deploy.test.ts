@@ -1,15 +1,13 @@
-// Deploy tests against a stubbed Telnyx API (spec 13). The fake speaks both
-// response shapes observed on the live API: list endpoints return
-// {data: [...], meta}; single-object writes may be bare or wrapped in a
-// `data` envelope.
-//
-// Run: node --experimental-strip-types --test assistant/tests/
+// Deploy tests against a stubbed Telnyx API (spec 13, extended by spec 27
+// for the care assistant). The fake speaks both response shapes observed on
+// the live API: list endpoints return {data: [...], meta}; single-object
+// writes may be bare or wrapped in a `data` envelope.
 
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { DeployError, runDeploy, type DeployIds, type FetchLike, type Row } from "../deploy.ts";
-import { ASSISTANT_NAME } from "../config.ts";
+import { DeployError, dryRunPayload, runDeploy, type DeployIds, type FetchLike, type Row } from "../deploy.ts";
+import { ASSISTANT_NAME, CARE_ASSISTANT_ID_PLACEHOLDER, CARE_ASSISTANT_NAME, MAIN_ALLOWED_TOOLS } from "../config.ts";
 
 const API = "https://api.telnyx.com/v2";
 
@@ -149,13 +147,50 @@ test("unwrapped create ids are read (secret, shared tool)", async () => {
   assert.equal(ids.actions.hangupTool, "created");
 });
 
-test("wrapped create ids are read (mcp server, assistant)", async () => {
+test("wrapped create ids are read (mcp server, both assistants)", async () => {
   const api = makeApi();
   const ids = await deploy(api.fetchImpl);
   assert.equal(ids.mcpServerId, api.state.mcp[0]!["id"]);
-  assert.equal(ids.assistantId, api.state.assistants[0]!["id"]);
+  assert.equal(ids.careAssistantId, api.state.assistants[0]!["id"]);
+  assert.equal(ids.assistantId, api.state.assistants[1]!["id"]);
+  assert.equal(api.state.assistants[0]!["name"], CARE_ASSISTANT_NAME);
+  assert.equal(api.state.assistants[1]!["name"], ASSISTANT_NAME);
   assert.equal(ids.actions.mcpServer, "created");
+  assert.equal(ids.actions.careAssistant, "created");
   assert.equal(ids.actions.assistant, "created");
+});
+
+test("the care assistant is saved before the main one, which references its id", async () => {
+  const api = makeApi();
+  const ids = await deploy(api.fetchImpl);
+  const careIndex = api.calls.findIndex(
+    (c) => c.method === "POST" && c.path === "ai/assistants",
+  );
+  const mainIndex = api.calls.findIndex(
+    (c) => c.method === "POST" && c.path === "ai/assistants" && (c.body as Row)["name"] === ASSISTANT_NAME,
+  );
+  assert.ok(careIndex !== -1, "the care assistant create is in the call log");
+  assert.ok(mainIndex !== -1, "the main assistant create is in the call log");
+  assert.ok(careIndex < mainIndex, "the care assistant is created first");
+  // The main payload's hand-over edges must carry the real care id the API
+  // returned for the care assistant.
+  const mainBody = api.calls[mainIndex]!.body as Row;
+  const flow = mainBody["conversation_flow"] as { edges: Array<Row> };
+  const handover = flow.edges.filter((e) => e.target && (e.target as Row)["type"] === "assistant");
+  assert.ok(handover.length >= 13, "every former escalate edge now hands over");
+  for (const e of handover) {
+    const target = e["target"] as Row;
+    assert.equal(target["assistant_id"], ids.careAssistantId);
+    assert.equal(target["voice_mode"], "distinct");
+  }
+  // The main assistant is scoped to the other five tools, the care one to
+  // its two.
+  const mcpServers = mainBody["mcp_servers"] as Array<Row>;
+  assert.deepEqual(mcpServers[0]!["allowed_tools"], [...MAIN_ALLOWED_TOOLS]);
+  assert.ok(!mcpServers[0]!["allowed_tools"].includes("create_escalation_ticket"));
+  const careBody = api.calls[careIndex]!.body as Row;
+  const careServers = careBody["mcp_servers"] as Array<Row>;
+  assert.deepEqual(careServers[0]!["allowed_tools"], ["create_escalation_ticket", "get_parcel_status"]);
 });
 
 test("a write response without an id aborts before anything uses it", async () => {
@@ -190,6 +225,7 @@ test("a failed list aborts the deploy and creates nothing", async () => {
 test("two resources with the exact name abort with every id printed", async () => {
   const api = makeApi({
     preseedAssistants: [
+      { id: "care-a", name: CARE_ASSISTANT_NAME },
       { id: "assistant-a", name: ASSISTANT_NAME },
       { id: "assistant-b", name: ASSISTANT_NAME },
     ],
@@ -204,9 +240,11 @@ test("two resources with the exact name abort with every id printed", async () =
   assert.ok(caught !== null);
   assert.equal(caught.event, "resource_ambiguous");
   assert.deepEqual((caught.fields["ids"] as string[]).sort(), ["assistant-a", "assistant-b"]);
-  // No assistant write happened: the deploy refused to update an arbitrary one.
+  // No assistant create happened and neither ambiguous assistant was written:
+  // the deploy refused to update an arbitrary one. The care assistant may be
+  // updated (its name was unambiguous), but only by id, never by create.
   assert.ok(!api.calls.some((c) => c.method !== "GET" && c.path === "ai/assistants"));
-  assert.ok(!api.calls.some((c) => c.method !== "GET" && c.path.startsWith("ai/assistants/")));
+  assert.ok(!api.calls.some((c) => c.method !== "GET" && c.path.startsWith("ai/assistants/assistant-")));
 });
 
 test("the second deploy updates in place instead of creating duplicates", async () => {
@@ -223,6 +261,7 @@ test("the second deploy updates in place instead of creating duplicates", async 
   assert.equal(second.secretId, first.secretId);
   assert.equal(second.mcpServerId, first.mcpServerId);
   assert.equal(second.hangupToolId, first.hangupToolId);
+  assert.equal(second.careAssistantId, first.careAssistantId);
   assert.equal(second.assistantId, first.assistantId);
   assert.deepEqual(
     [
@@ -233,21 +272,50 @@ test("the second deploy updates in place instead of creating duplicates", async 
     ],
     sizes,
   );
-  assert.deepEqual(sizes, [1, 1, 1, 1]);
+  assert.deepEqual(sizes, [1, 1, 1, 2]);
 
   assert.equal(second.actions.secret, "reused");
   assert.equal(second.actions.mcpServer, "updated");
+  assert.equal(second.hangupToolId, first.hangupToolId);
   assert.equal(second.actions.hangupTool, "updated");
+  assert.equal(second.actions.careAssistant, "updated");
   assert.equal(second.actions.assistant, "updated");
 
   const created = (method: string, path: string): number =>
     api.calls.filter((c) => c.method === method && c.path === path).length;
   assert.equal(created("PUT", `ai/mcp_servers/${first.mcpServerId}`), 1);
   assert.equal(created("PATCH", `ai/tools/${first.hangupToolId}`), 1);
-  assert.equal(created("POST", "ai/assistants"), 1); // the first run only
+  assert.equal(created("POST", "ai/assistants"), 2); // the first run only
+  assert.equal(created("POST", `ai/assistants/${first.careAssistantId}`), 1);
   assert.equal(created("POST", `ai/assistants/${first.assistantId}`), 1);
   // No duplicate creates:
   assert.equal(created("POST", "ai/mcp_servers"), 1);
   assert.equal(created("POST", "ai/tools"), 1);
   assert.equal(created("POST", "integration_secrets"), 1);
+});
+
+test("the dry-run shows both assistants, care before main, with placeholder ids", () => {
+  const payload = dryRunPayload();
+  assert.deepEqual(payload.order, [
+    "integration_secret",
+    "mcp_server",
+    "hangup_tool",
+    "care_assistant",
+    "assistant",
+  ]);
+  const care = payload.care_assistant as Record<string, unknown>;
+  const main = payload.assistant as Record<string, unknown>;
+  assert.equal(care["name"], CARE_ASSISTANT_NAME);
+  assert.equal(main["name"], ASSISTANT_NAME);
+  // The main assistant's hand-over edges reference the care placeholder id,
+  // the same one the real deploy replaces with the care assistant's actual id.
+  const flow = main["conversation_flow"] as { edges: Array<Record<string, unknown>> };
+  const handover = flow.edges.filter(
+    (e) => (e["target"] as Record<string, unknown>)["type"] === "assistant",
+  );
+  assert.ok(handover.length >= 13);
+  for (const e of handover) {
+    assert.equal((e["target"] as Record<string, unknown>)["assistant_id"], CARE_ASSISTANT_ID_PLACEHOLDER);
+    assert.equal((e["target"] as Record<string, unknown>)["voice_mode"], "distinct");
+  }
 });

@@ -38,7 +38,7 @@ import {
   buildNodes,
   type FlowEdge,
 } from "../workflow.ts";
-import { validateConversationFlow } from "../validate.ts";
+import { validateConversationFlow, validateToolScoping } from "../validate.ts";
 
 function careNodeText(id: string): string {
   const node = buildCareNodes("<shared-tool-id>").find((n) => n.id === id);
@@ -262,4 +262,38 @@ test("the main assistant cannot create tickets and says it is passing the caller
   const reschedule = nodes.find((n) => n.id === N.reschedule);
   assert.ok(reschedule !== undefined && reschedule.type === "prompt");
   assert.match(reschedule.instructions, /offer to pass the caller to the care desk/);
+});
+
+// ---- tool scoping and both flows under validate (spec 27, part 3) ----
+
+test("validateToolScoping: the two lists cover all six tools, unknown names rejected", () => {
+  // The shipped scoping is valid.
+  assert.deepEqual(
+    validateToolScoping(MAIN_ALLOWED_TOOLS, CARE_ALLOWED_TOOLS),
+    [],
+  );
+  // An unknown name anywhere is rejected.
+  assert.match(
+    validateToolScoping([...MAIN_ALLOWED_TOOLS, "book_carriage"], CARE_ALLOWED_TOOLS).join("\n"),
+    /unknown tool name "book_carriage"/,
+  );
+  assert.match(
+    validateToolScoping(MAIN_ALLOWED_TOOLS, [...CARE_ALLOWED_TOOLS, "create_escalation_ticket"]).join("\n"),
+    /is listed twice/,
+  );
+  // A tool covered by neither list is reported.
+  const missing = validateToolScoping(
+    MAIN_ALLOWED_TOOLS.filter((t) => t !== "verify_caller"),
+    CARE_ALLOWED_TOOLS.filter((t) => t !== "verify_caller"),
+  );
+  assert.match(missing.join("\n"), /no assistant is allowed to call "verify_caller"/);
+  // Empty lists are rejected too.
+  assert.match(
+    validateToolScoping([], CARE_ALLOWED_TOOLS).join("\n"),
+    /main assistant allowed_tools: must not be empty/,
+  );
+  assert.match(
+    validateToolScoping(MAIN_ALLOWED_TOOLS, []).join("\n"),
+    /care assistant allowed_tools: must not be empty/,
+  );
 });
