@@ -277,7 +277,7 @@ For a technical audience, with the README as the backdrop:
    answered), and nobody was alerted: no destination is configured.
 6. **1.5 min — how it was built and what is not proven.** Telnyx-hosted GLM-5.3
    through OpenCode from `specs/`; reviews, live testing and small corrections
-   with Claude Code directed by the candidate. Tests: 200 backend, 79 assistant,
+   with Claude Code directed by the candidate. Tests: 208 backend, 98 assistant,
    62 watchdog, 14 trace unit tests, plus live chat rounds of the 15-run suite
    (60 runs after the spec-29 wording change, 3 LLM-edge misjudgements) and five
    browser voice calls.
@@ -349,6 +349,6 @@ both and made the ticket on the turn the problem was
     exercised repeatedly: 15 scripted scenarios per round (reschedule and
     isolation run twice), real tool traffic visible in `/metrics.json`
     (`mcp:verify_caller`, `mcp:hold_slot`, `mcp:confirm_reschedule`, tickets). Unit
-    coverage: 200 backend, 79 assistant, 62 watchdog, 14 trace tests. Everything
+    coverage: 208 backend, 98 assistant, 62 watchdog, 14 trace tests. Everything
     that was never run is listed plainly in `backend/FINDINGS.md`, not glossed
     over.

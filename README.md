@@ -390,7 +390,7 @@ telnyx-edge secrets add MCP_TOKEN "<bearer token you generated>"
 telnyx-edge secrets add TELNYX_PUBLIC_KEY "$(curl -s -H "Authorization: Bearer $TELNYX_API_KEY" \
   https://api.telnyx.com/v2/public_key | jq -r .data.public)"
 
-# 2. Hotline backend: typecheck, 200 unit tests, ship (ship takes 1-3 minutes and
+# 2. Hotline backend: typecheck, 208 unit tests, ship (ship takes 1-3 minutes and
 #    must outlive a short command timeout; killing it does not abort the deploy)
 cd backend && npm install && npx tsc --noEmit && npm test && telnyx-edge ship && cd ..
 
@@ -404,7 +404,7 @@ cd trace && npm install && npm test && npm run typecheck && telnyx-edge ship && 
 cd watchdog && npm install && npm test && npm run typecheck && telnyx-edge ship && cd ..
 curl "https://<your-watchdog-url>/start"          # idempotent; arms the 20 s alarm
 
-# 4. Assistants: run the 96 unit tests, validate both graphs offline, then
+# 4. Assistants: run the 98 unit tests, validate both graphs offline, then
 #    deploy idempotently (secret -> MCP server -> hangup tool -> care
 #    assistant -> main assistant; the main flow's hand-over edges need the
 #    care assistant's id), never duplicates
