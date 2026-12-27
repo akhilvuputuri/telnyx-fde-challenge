@@ -62,9 +62,9 @@ test("n_faq, n_service and n_reschedule each have an LLM edge to n_verify_other"
   }
 });
 
-test("the main graph is 11 nodes / 37 edges and validates clean", () => {
+test("the main graph is 11 nodes / 39 edges and validates clean", () => {
   assert.equal(flow.nodes.length, 11, "11 nodes");
-  assert.equal(flow.edges.length, 37, "37 edges");
+  assert.equal(flow.edges.length, 39, "39 edges");
   assert.deepEqual(validateConversationFlow(flow), []);
   assert.deepEqual(validateEdgeOrder(flow), []);
 });

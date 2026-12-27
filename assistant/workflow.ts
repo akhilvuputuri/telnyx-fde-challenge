@@ -382,6 +382,11 @@ export function buildEdges(careAssistantId: string): FlowEdge[] {
         "has not arrived, or says anything else.",
       N.locked,
     ),
+    // Spec 38: the two verification steps could not reach n_goodbye, so a
+    // caller who declined after a failed verification never ended the call.
+    // Same position as the goodbye edge of every other step: last among the
+    // step's LLM edges.
+    llmEdge("e_verify_goodbye", N.verify, IS_DONE_PROMPT, N.goodbye),
 
     // -- verify_other (a later, different parcel: LLM edges only, because
     //    `verified` is still yes from the first parcel and an expression edge
@@ -404,6 +409,7 @@ export function buildEdges(careAssistantId: string): FlowEdge[] {
         "has not arrived, or says anything else.",
       N.locked,
     ),
+    llmEdge("e_verify_other_goodbye", N.verify_other, IS_DONE_PROMPT, N.goodbye),
 
     // -- service --
     careTimeoutEdge("e_service_care_timeout", N.service, ESCALATE_AFTER_SECS, careAssistantId),
