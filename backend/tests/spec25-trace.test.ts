@@ -354,6 +354,172 @@ test("a failing span write never changes or fails the result", async () => {
   }
 });
 
+// ---- one span write for the webhook --------------------------------------------
+
+interface SignedWebhook {
+  body: string;
+  headers: { timestampHeader: string; signatureHeader: string };
+}
+
+function signedWebhook(signer: ReturnType<typeof makeTestSigner>, payload: Record<string, unknown>, nowSec: number): SignedWebhook {
+  const body = JSON.stringify({ data: { payload } });
+  return {
+    body,
+    headers: {
+      timestampHeader: String(nowSec),
+      signatureHeader: signer.sign(nowSec, body),
+    },
+  };
+}
+
+test("one span write for the conversation, in parallel with the lookups", async () => {
+  const capture = captureLogs();
+  const deps = makeFakeDeps({ now: () => NOW });
+  const conversationId = testUuid("conv-s25-webhook");
+  try {
+    const signer = makeTestSigner();
+    const { body, headers } = signedWebhook(
+      signer,
+      {
+        telnyx_end_user_target: "+65 9123 4501",
+        telnyx_conversation_id: conversationId,
+      },
+      Math.floor(NOW / 1000),
+    );
+    const outcome = await handleVariablesWebhook(body, headers, {
+      requestId: "req-s25-wh",
+      deps,
+      publicKey: signer.publicKeyBase64,
+    });
+    assert.equal(outcome.status, 200);
+    await flush();
+    const spans = deps.traceSpans(conversationId);
+    assert.ok(spans !== null, "the webhook wrote no span");
+    assert.equal(spans!.length, 1);
+    const span = spans![0]!;
+    assert.equal(span.hop, "webhook");
+    assert.equal(span.name, "variables");
+    assert.equal(span.request_id, "req-s25-wh");
+    assert.equal(span.outcome, "ok");
+    assert.equal(span.reason, null);
+    assert.deepEqual(
+      span.deps.map((d) => d.dep),
+      ["kv.flags", "CallerProfile.touch"],
+    );
+    // the flags race ran concurrently with the write, so the span is settled
+    // only once the answer is built: its duration covers the lookups.
+    assert.ok(span.duration_ms >= 0);
+  } finally {
+    capture.restore();
+  }
+});
+
+test("the webhook never waits for the span write past its own answer", async () => {
+  const capture = captureLogs();
+  const deps = makeFakeDeps({ now: () => NOW });
+  const conversationId = testUuid("conv-s25-webhook-hang");
+  try {
+    const signer = makeTestSigner();
+    const { body, headers } = signedWebhook(
+      signer,
+      { telnyx_end_user_target: "+65 9123 4501", telnyx_conversation_id: conversationId },
+      Math.floor(NOW / 1000),
+    );
+    const realSession = deps.session;
+    deps.session = (id: string) => {
+      const client = realSession(id);
+      if (id === conversationId) {
+        return {
+          ...client,
+          recordSpan: () => new Promise<never>(() => {}), // never settles
+        };
+      }
+      return client;
+    };
+    const started = Date.now();
+    const outcome = await handleVariablesWebhook(body, headers, {
+      requestId: "req-s25-wh-hang",
+      deps,
+      publicKey: signer.publicKeyBase64,
+    });
+    const elapsed = Date.now() - started;
+    assert.equal(outcome.status, 200);
+    assert.equal(outcome.body["dynamic_variables"] !== undefined, true);
+    assert.ok(elapsed < 200, `webhook waited ${elapsed}ms for the span write`);
+    assert.equal(deps.traceSpans(conversationId), null);
+    // Not degraded: the flags were fetched and served normally.
+    const lines = capture.lines.filter((l) => l["event"] === "webhook");
+    assert.equal(lines[0]!["outcome"], "ok");
+    assert.equal(lines[0]!["degraded"], false);
+  } finally {
+    capture.restore();
+  }
+});
+
+test("a failing span write is logged trace_dropped and never counts as degraded", async () => {
+  const capture = captureLogs();
+  const deps = makeFakeDeps({ now: () => NOW });
+  const conversationId = testUuid("conv-s25-webhook-fail");
+  try {
+    const signer = makeTestSigner();
+    const { body, headers } = signedWebhook(
+      signer,
+      { telnyx_end_user_target: "+65 9123 4501", telnyx_conversation_id: conversationId },
+      Math.floor(NOW / 1000),
+    );
+    const realSession = deps.session;
+    deps.session = (id: string) => {
+      const client = realSession(id);
+      if (id === conversationId) {
+        return {
+          ...client,
+          recordSpan: async () => {
+            throw new Error("actor gone");
+          },
+        };
+      }
+      return client;
+    };
+    const outcome = await handleVariablesWebhook(body, headers, {
+      requestId: "req-s25-wh-fail",
+      deps,
+      publicKey: signer.publicKeyBase64,
+    });
+    assert.equal(outcome.status, 200);
+    await flush();
+    const lines = capture.lines.filter((l) => l["event"] === "webhook");
+    assert.equal(lines[0]!["outcome"], "ok");
+    assert.equal(lines[0]!["degraded"], false);
+    const dropped = capture.lines.filter((l) => l["event"] === "trace_dropped");
+    assert.equal(dropped.length, 1);
+    assert.equal(dropped[0]!["reason"], "actor gone");
+  } finally {
+    capture.restore();
+  }
+});
+
+test("a webhook without a usable conversation id writes no span", async () => {
+  const capture = captureLogs();
+  const deps = makeFakeDeps({ now: () => NOW });
+  try {
+    const signer = makeTestSigner();
+    const { body, headers } = signedWebhook(
+      signer,
+      { telnyx_end_user_target: "+65 9123 4501", telnyx_conversation_id: "conv-demo" },
+      Math.floor(NOW / 1000),
+    );
+    const outcome = await handleVariablesWebhook(body, headers, {
+      requestId: "req-s25-wh-noid",
+      deps,
+      publicKey: signer.publicKeyBase64,
+    });
+    assert.equal(outcome.status, 200);
+    assert.equal(deps.traceSpans("conv-demo"), null);
+  } finally {
+    capture.restore();
+  }
+});
+
 // ---- no personal data, by construction -----------------------------------------
 
 test("no personal data in the spans of a full call with the seed data", async () => {
@@ -361,7 +527,18 @@ test("no personal data in the spans of a full call with the seed data", async ()
   const deps = makeFakeDeps({ now: () => NOW });
   const conversationId = testUuid("conv-s25-privacy");
   try {
-    // The whole call: every tool against the seeded data.
+    // The whole call: webhook greeting (with a caller phone), then every tool.
+    const signer = makeTestSigner();
+    const { body, headers } = signedWebhook(
+      signer,
+      { telnyx_end_user_target: "+65 9123 4501", telnyx_conversation_id: conversationId },
+      Math.floor(NOW / 1000),
+    );
+    await handleVariablesWebhook(body, headers, {
+      requestId: "req-s25-webhook",
+      deps,
+      publicKey: signer.publicKeyBase64,
+    });
     await toolResultOf(
       await handleMcpPost(
         toolsCall("verify_caller", { tracking_number: "MP1003", postcode: "820145" }, conversationId),
@@ -435,15 +612,15 @@ test("no personal data in the spans of a full call with the seed data", async ()
       if (spans !== null) all.push(...spans.map((s) => JSON.stringify(s)));
     }
     all.push(...(deps.traceSpans(conversationId) ?? []).map((s) => JSON.stringify(s)));
-    assert.ok(all.length >= 6, `expected at least 6 spans, got ${all.length}`);
+    assert.ok(all.length >= 7, `expected at least 7 spans, got ${all.length}`);
     const joined = all.join("\n");
     for (const secret of secrets) {
       assert.equal(joined.includes(secret), false, `span leaked ${JSON.stringify(secret)}`);
     }
-    // Every tool left exactly one span.
-    assert.equal(deps.traceSpans(conversationId)!.length, 6);
+    // Every tool left one span, plus the webhook's.
+    assert.equal(deps.traceSpans(conversationId)!.length, 7);
     const hops = deps.traceSpans(conversationId)!.map((s) => s.hop);
-    assert.deepEqual(hops, ["mcp", "mcp", "mcp", "mcp", "mcp", "mcp"]);
+    assert.deepEqual(hops, ["webhook", "mcp", "mcp", "mcp", "mcp", "mcp", "mcp"]);
   } finally {
     capture.restore();
   }

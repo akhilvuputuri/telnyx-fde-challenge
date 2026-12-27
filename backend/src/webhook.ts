@@ -18,6 +18,8 @@ import type { HotlineDeps } from "./deps.ts";
 import { MetricsRecorder } from "./metrics.ts";
 import { DEFAULT_FLAGS, FLAGS_BUDGET_MS } from "./flags.ts";
 import type { FlagSource, Flags } from "./flags.ts";
+import type { TraceSpan } from "./actors/callSession.ts";
+import { openSpanWrite } from "./trace.ts";
 
 export const WEBHOOK_BUDGET_MS = 2_400;
 
@@ -142,9 +144,25 @@ export async function handleVariablesWebhook(
   const traceId = payload !== null ? (payload.conversationId ?? payload.callControlId) : null;
   const digits = payload !== null ? callerPhone(payload.endUserTarget) : "";
 
+  // Spec 25: start one span write for the conversation in parallel with the
+  // lookups below — the write promise exists from here, and it also warms
+  // the shared CallSession actor, whose cold start otherwise lands inside
+  // the first verify of a live call. The webhook never waits for the write
+  // past the moment its own answer is ready (it does not wait for it at
+  // all), and a slow or failed write never counts as degraded.
+  const spanWrite =
+    payload !== null && payload.conversationId !== null
+      ? openSpanWrite(cfg.deps.session(payload.conversationId), payload.conversationId, requestId, now)
+      : null;
+
   // Run the two dependencies concurrently under the remaining budget.
   const deadline = start + budget;
   const remaining = deadline - now();
+
+  // The span's deps, filled as each lookup settles (a dep the webhook never
+  // waited on has no entry — e.g. no usable caller means no profile read).
+  let kvDep: TraceSpan["deps"][number] | null = null;
+  let profileDep: TraceSpan["deps"][number] | null = null;
 
   const flagsStart = now();
   const flagsRace = withTimeout(
@@ -165,6 +183,7 @@ export async function handleVariablesWebhook(
   const [flagsOutcome, profileOutcome] = await Promise.all([
     flagsRace.then((r) => {
       const ms = now() - flagsStart;
+      kvDep = { dep: "kv.flags", ms, outcome: r.ok ? "ok" : r.timedOut ? "timeout" : "error" };
       // A dependency call is an error when it failed or timed out, or when
       // the flags could only be served from defaults (any degraded value).
       metrics.add({
@@ -192,6 +211,7 @@ export async function handleVariablesWebhook(
       // Only a call that was actually attempted gets a dep:actor sample
       // (no usable caller, or an unparsable payload, means no call).
       if (!r.ok || r.value !== null) {
+        profileDep = { dep: "CallerProfile.touch", ms, outcome: r.ok ? "ok" : r.timedOut ? "timeout" : "error" };
         metrics.add({
           name: "dep:actor",
           ms,
@@ -256,6 +276,18 @@ export async function handleVariablesWebhook(
   };
 
   const degraded = degradedReasons.length > 0;
+  // The span is complete the moment the answer is: settle it here so the one
+  // recordSpan RPC is on its way before the response is returned.
+  spanWrite?.settle({
+    at: start,
+    hop: "webhook",
+    name: "variables",
+    request_id: requestId,
+    outcome: degraded ? "degraded" : "ok",
+    reason: degraded ? degradedReasons.join(",") : null,
+    duration_ms: now() - start,
+    deps: [kvDep, profileDep].filter((d): d is NonNullable<typeof d> => d !== null),
+  });
   return finish(
     { status: 200, body: { dynamic_variables: variables } },
     {
