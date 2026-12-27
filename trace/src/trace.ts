@@ -70,6 +70,8 @@ export function startOffsets(spans: TraceSpan[]): number[] {
   return spans.map((s) => s.at - first);
 }
 
+/** A business refusal (outcome "refused") is not a failure; anything that
+ * is neither ok nor refused — "error", "degraded", or an unknown kind — is. */
 export function isFailure(span: TraceSpan): boolean {
-  return span.outcome !== "ok" || span.reason !== null;
+  return span.outcome !== "ok" && span.outcome !== "refused";
 }

@@ -7,6 +7,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import handler from "../src/index.ts";
 import { TRACE_ID_A, captureLogs, makeStubBinding, span } from "./fakes.ts";
+import type { TraceSpan } from "../src/trace.ts";
 
 const req = (path: string, method = "GET"): Request =>
   new Request(`https://parcel-trace.internal${path}`, { method });
@@ -117,6 +118,35 @@ test("HTML: hops in order with start offsets, durations, deps and failures marke
     assert.match(html, /DeliverySlot\.hold &mdash; ok &mdash; 100 ms/);
     // auto-refresh for the live demo
     assert.match(html, /http-equiv="refresh" content="3"/);
+  } finally {
+    capture.restore();
+  }
+});
+
+test("kinds: ok stays plain, refusals are neutral with their code, errors and degraded fail", async () => {
+  const capture = captureLogs();
+  const binding = makeStubBinding();
+  const fetchOne = async (only: TraceSpan): Promise<string> => {
+    binding.setTrace(TRACE_ID_A, [only]);
+    const res = await handler.fetch(req(`/trace/${TRACE_ID_A}`), binding.env());
+    assert.equal(res.status, 200);
+    return await res.text();
+  };
+  try {
+    const ok = await fetchOne(span({ outcome: "ok", reason: null }));
+    assert.equal(ok.includes("FAIL"), false, "ok must not fail");
+
+    const refused = await fetchOne(span({ outcome: "refused", reason: "not_verified" }));
+    assert.equal(refused.includes("FAIL"), false, "a refusal is not a failure");
+    assert.match(refused, /refused/);
+    assert.match(refused, /not_verified/);
+
+    const degraded = await fetchOne(span({ outcome: "degraded", reason: "flags_timeout" }));
+    assert.match(degraded, /FAIL/);
+    assert.match(degraded, /degraded/);
+
+    const error = await fetchOne(span({ outcome: "error", reason: "internal_error" }));
+    assert.match(error, /FAIL/);
   } finally {
     capture.restore();
   }

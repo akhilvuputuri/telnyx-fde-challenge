@@ -103,15 +103,25 @@ test("recordSpan clamps overlong fields and drops junk deps", () => {
     ...span(),
     name: "x".repeat(500),
     request_id: "y".repeat(500),
-    outcome: "z".repeat(500),
     reason: "w".repeat(500),
     deps: Array.from({ length: 20 }, (_, i) => ({ dep: `dep${i}`, ms: i, outcome: "ok" })),
   });
   assert.equal(stored.name.length, 64);
   assert.equal(stored.request_id.length, 64);
-  assert.equal(stored.outcome.length, 64);
   assert.equal(stored.reason?.length, 64);
   assert.equal(stored.deps.length, 8);
+});
+
+test("recordSpan throws on an unknown outcome kind", async () => {
+  const deps = makeFakeDeps();
+  await assert.rejects(
+    deps.session("3f2504e0-4f89-11d3-9a0c-0305e82c3301").recordSpan({
+      ...span(),
+      outcome: "not_verified" as never,
+    }),
+    /unknown outcome/,
+  );
+  assert.equal(deps.traceSpans("3f2504e0-4f89-11d3-9a0c-0305e82c3301"), null);
 });
 
 test("recordSpan throws on an unknown hop before anything is written", async () => {
@@ -222,7 +232,7 @@ test("one span per tools/call with the dependency timings the tool measured", as
   }
 });
 
-test("a refusal is spanned with its reason as the outcome", async () => {
+test("a refusal is spanned as refused with its code, not as a failure", async () => {
   const capture = captureLogs();
   const deps = makeFakeDeps({ now: () => NOW });
   const conversationId = testUuid("conv-s25-refused");
@@ -236,7 +246,76 @@ test("a refusal is spanned with its reason as the outcome", async () => {
     const result = await toolResultOf(res);
     assert.equal(result["reason"], "not_verified");
     const spans = deps.traceSpans(conversationId);
-    assert.equal(spans![0]!.outcome, "not_verified");
+    assert.equal(spans![0]!.outcome, "refused");
+    assert.equal(spans![0]!.reason, "not_verified");
+  } finally {
+    capture.restore();
+  }
+});
+
+test("an internal error is spanned as error with its code", async () => {
+  const capture = captureLogs();
+  const deps = makeFakeDeps({ now: () => NOW });
+  const conversationId = testUuid("conv-s25-error-kind");
+  const realFlagsGet = deps.flags.getRequired.bind(deps.flags);
+  deps.flags.getRequired = async () => {
+    throw new Error("kv unreachable");
+  };
+  void realFlagsGet;
+  const slot = upcomingSlots(NOW, "east")[0]!.slot_id;
+  try {
+    await toolResultOf(
+      await handleMcpPost(
+        toolsCall("verify_caller", { tracking_number: "MP1001", postcode: "520123" }, conversationId),
+        deps,
+        { ok: true },
+        "req-s25-error-kind-0",
+      ),
+    );
+    const res = await handleMcpPost(
+      toolsCall("hold_slot", { tracking_number: "MP1001", slot_id: slot }, conversationId),
+      deps,
+      { ok: true },
+      "req-s25-error-kind",
+    );
+    const result = await toolResultOf(res);
+    assert.equal(result["reason"], "flags_unavailable");
+    const spans = deps.traceSpans(conversationId)!;
+    const holdSpan = spans[spans.length - 1]!;
+    assert.equal(holdSpan.name, "hold_slot");
+    assert.equal(holdSpan.outcome, "error");
+    assert.equal(holdSpan.reason, "flags_unavailable");
+  } finally {
+    capture.restore();
+  }
+});
+
+test("a verified tool span stays ok with a null reason", async () => {
+  const capture = captureLogs();
+  const deps = makeFakeDeps({ now: () => NOW });
+  const conversationId = testUuid("conv-s25-ok-kind");
+  try {
+    await toolResultOf(
+      await handleMcpPost(
+        toolsCall("verify_caller", { tracking_number: "MP1001", postcode: "520123" }, conversationId),
+        deps,
+        { ok: true },
+        "req-s25-ok-kind",
+      ),
+    );
+    await toolResultOf(
+      await handleMcpPost(
+        toolsCall("get_parcel_status", { tracking_number: "MP1001" }, conversationId),
+        deps,
+        { ok: true },
+        "req-s25-ok-kind-2",
+      ),
+    );
+    const spans = deps.traceSpans(conversationId)!;
+    assert.equal(spans[0]!.outcome, "ok");
+    assert.equal(spans[0]!.reason, null);
+    assert.equal(spans[1]!.outcome, "ok");
+    assert.equal(spans[1]!.reason, null);
   } finally {
     capture.restore();
   }

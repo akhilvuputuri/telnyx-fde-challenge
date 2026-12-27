@@ -40,10 +40,11 @@ test("startOffsets are relative to the earliest span", () => {
   assert.deepEqual(startOffsets(spans), [800, 0, 250]);
 });
 
-test("isFailure marks non-ok outcomes and reasons", () => {
+test("isFailure marks error and degraded kinds, not business refusals", () => {
   assert.equal(isFailure(span({ outcome: "ok", reason: null })), false);
-  assert.equal(isFailure(span({ outcome: "not_verified", reason: null })), true);
-  assert.equal(isFailure(span({ outcome: "ok", reason: "flags_timeout" })), true);
+  assert.equal(isFailure(span({ outcome: "refused", reason: "not_verified" })), false);
+  assert.equal(isFailure(span({ outcome: "error", reason: "internal_error" })), true);
+  assert.equal(isFailure(span({ outcome: "degraded", reason: "flags_timeout" })), true);
 });
 
 function span(overrides: Partial<TraceSpan> = {}): TraceSpan {

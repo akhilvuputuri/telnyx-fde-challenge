@@ -60,11 +60,9 @@ export function makeMcpServer(ctx: ToolContext): Server {
       const args = (request.params.arguments ?? {}) as ToolArgs;
       const start = ctx.deps.now();
       const depBase = ctx.depSpans.length;
-      let spanOutcome: string;
       let result;
       try {
         result = await callTool(ctx, name, args);
-        spanOutcome = result.ok ? "ok" : (result.reason ?? "refused");
       } catch (err) {
         logLine("error", "tool_call", {
           request_id: ctx.requestId,
@@ -78,7 +76,6 @@ export function makeMcpServer(ctx: ToolContext): Server {
           error: errorMessage(err),
         });
         result = { ok: false, reason: "internal_error", say: GENERIC_FAILURE_SAY };
-        spanOutcome = "exception";
       }
       logLine("info", "tool_call", {
         request_id: ctx.requestId,
@@ -99,23 +96,27 @@ export function makeMcpServer(ctx: ToolContext): Server {
         error: outcome.error,
         refused: outcome.refused,
       });
-      // Spec 25: one span per tools/call, with the dependency timings the
-      // tool already measured. Recording never changes or fails the result,
-      // and adds at most 250 ms — past that the write is dropped and logged
-      // as trace_dropped.
+      // Spec 25 (as corrected by spec 28): one span per tools/call, with the
+      // dependency timings the tool already measured. `outcome` is the kind
+      // — ok | refused | error — from the existing classifyToolResult, so a
+      // business refusal is never rendered as a failure; `reason` carries
+      // the code. Recording never changes or fails the result, and adds at
+      // most 250 ms — past that the write is dropped and logged as
+      // trace_dropped.
       if (ctx.conversationId !== null) {
+        const classified = classifyToolResult(result);
         const span: TraceSpan = {
           at: start,
           hop: "mcp",
           name,
           request_id: ctx.requestId,
-          outcome: spanOutcome,
-          reason: null,
+          outcome: classified.error ? "error" : classified.refused ? "refused" : "ok",
+          reason: result.ok ? null : (result.reason ?? "refused"),
           duration_ms: ctx.deps.now() - start,
           deps: ctx.depSpans.slice(depBase),
         };
         await recordSpanCapped(
-          ctx.deps.session(ctx.conversationId),
+          () => ctx.deps.session(ctx.conversationId as string),
           span,
           ctx.conversationId,
           ctx.requestId,

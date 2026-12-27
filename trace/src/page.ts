@@ -47,6 +47,7 @@ const HEAD = `<!doctype html>
   .name { font-weight: 600; word-break: break-all; }
   .outcome { font-size: 0.8rem; }
   .outcome.ok { color: #1b6b3a; }
+  .outcome.refused { color: #8a5a00; }
   .outcome.fail { color: #b3261e; font-weight: 700; }
   .dur { color: #55607a; margin-left: auto; font-variant-numeric: tabular-nums; }
   .reason { color: #b3261e; font-size: 0.8rem; margin: 4px 0 0; word-break: break-word; }
@@ -64,6 +65,8 @@ export function renderTracePage(trace: Trace): string {
   const offsets = startOffsets(spans);
   const lines = spans.map((span, i) => {
     const failed = isFailure(span);
+    const refused = !failed && span.outcome === "refused";
+    const kindClass = failed ? ' class="fail"' : refused ? ' class="refused"' : "";
     const deps = span.deps
       .map(
         (dep) =>
@@ -71,14 +74,16 @@ export function renderTracePage(trace: Trace): string {
           `${escapeHtml(dep.outcome)} &mdash; ${dep.ms} ms</li>`,
       )
       .join("\n");
+    const outcomeLabel = failed
+      ? `FAIL: ${escapeHtml(span.outcome)}`
+      : escapeHtml(span.outcome);
     return (
-      `  <li${failed ? ' class="fail"' : ""}>\n` +
+      `  <li${kindClass}>\n` +
       `    <div class="row">` +
       `<span class="offset">+${offsets[i]} ms</span>` +
       `<span class="hop">${escapeHtml(span.hop)}</span>` +
       `<span class="name">${escapeHtml(span.name)}</span>` +
-      `<span class="outcome${failed ? " fail" : " ok"}">${failed ? "FAIL" : "ok"}` +
-      `${failed ? `: ${escapeHtml(span.outcome)}` : ""}</span>` +
+      `<span class="outcome${failed ? " fail" : refused ? " refused" : " ok"}">${outcomeLabel}</span>` +
       `<span class="dur">${span.duration_ms} ms</span></div>\n` +
       (span.reason !== null
         ? `    <p class="reason">reason: ${escapeHtml(span.reason)}</p>\n`

@@ -38,14 +38,16 @@ export function newTicketId(): string {
   return `T-${randomBytes(4).toString("hex")}`;
 }
 
-// ---- call trace (spec 25) ----
+// ---- call trace (spec 25, kinds per spec 28) ----
 // One span per hop that touches the conversation: "webhook" (the
 // dynamic-variables webhook), "mcp" (one tools/call) and "storage" (a
 // storage hop, written by the case-file alarm of spec 26). Privacy is
 // structural: a span is rebuilt from a fixed whitelist of fields before it
 // is stored, so names, postcodes, phone numbers, tool arguments, `say`
 // text and tracking numbers have no field to land in — only fixed dep
-// names, outcome codes and timings are ever passed in.
+// names, outcome codes and timings are ever passed in. `outcome` is always
+// the kind ok | refused | error | degraded (never a business code — that
+// lives in `reason`), so a refusal is never rendered as a failure.
 
 export const TRACE_KEY = "trace";
 export const TRACE_MAX_SPANS = 200;
@@ -55,6 +57,9 @@ const TRACE_DEP_MAX = 8;
 
 export type TraceHop = "webhook" | "mcp" | "storage";
 const TRACE_HOPS: readonly TraceHop[] = ["webhook", "mcp", "storage"];
+
+export type TraceOutcome = "ok" | "refused" | "error" | "degraded";
+const TRACE_OUTCOMES: readonly TraceOutcome[] = ["ok", "refused", "error", "degraded"];
 
 export interface SpanDep {
   dep: string;
@@ -67,8 +72,8 @@ export interface TraceSpan {
   hop: TraceHop;
   name: string;
   request_id: string;
-  outcome: string;
-  reason: string | null;
+  outcome: TraceOutcome;
+  reason: string | null; // the code (e.g. not_verified); null when ok
   duration_ms: number;
   deps: SpanDep[];
 }
@@ -100,9 +105,10 @@ function toDep(raw: unknown): SpanDep | null {
 }
 
 // Rebuild a span from the whitelist. Anything a caller adds beyond the
-// listed fields is dropped here. An unknown hop is a caller bug: it throws
-// before anything is written, and the recording wrapper around every call
-// catches it (recording never changes or fails a response).
+// listed fields is dropped here. An unknown hop or an unknown outcome kind
+// is a caller bug: it throws before anything is written, and the recording
+// wrapper around every call catches it (recording never changes or fails a
+// response).
 export function toSpan(raw: unknown): TraceSpan {
   const rec =
     raw !== null && typeof raw === "object" && !Array.isArray(raw)
@@ -111,6 +117,11 @@ export function toSpan(raw: unknown): TraceSpan {
   const hop = typeof rec["hop"] === "string" ? (rec["hop"] as TraceHop) : ("" as TraceHop);
   if (!TRACE_HOPS.includes(hop)) {
     throw new Error(`trace: unknown hop ${JSON.stringify(String(rec["hop"]))}`);
+  }
+  const outcome =
+    typeof rec["outcome"] === "string" ? (rec["outcome"] as TraceOutcome) : ("" as TraceOutcome);
+  if (!TRACE_OUTCOMES.includes(outcome)) {
+    throw new Error(`trace: unknown outcome ${JSON.stringify(String(rec["outcome"]))}`);
   }
   const deps: SpanDep[] = [];
   const depsRaw = Array.isArray(rec["deps"]) ? rec["deps"] : [];
@@ -124,7 +135,7 @@ export function toSpan(raw: unknown): TraceSpan {
     hop,
     name: clampText(rec["name"], TRACE_TEXT_MAX),
     request_id: clampText(rec["request_id"], TRACE_ID_MAX),
-    outcome: clampText(rec["outcome"], TRACE_TEXT_MAX),
+    outcome,
     reason: typeof reason === "string" ? reason.slice(0, TRACE_TEXT_MAX) : null,
     duration_ms: clampInt(rec["duration_ms"], 0),
     deps,
