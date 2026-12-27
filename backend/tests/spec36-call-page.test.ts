@@ -12,6 +12,8 @@ import {
   escapeHtml,
 } from "../src/callPage.ts";
 import { SEEDS } from "../src/seed.ts";
+import handler from "../src/index.ts";
+import { captureLogs } from "./fakes.ts";
 
 // ---- the page ------------------------------------------------------------
 
@@ -69,4 +71,55 @@ test("the escape helper turns <, >, &, quote and apostrophe into entities", () =
     escapeHtml(`<b class='x'>&</b>`),
     `${A}lt;b class=${A}#39;x${A}#39;${A}gt;${A}amp;${A}lt;/b${A}gt;`,
   );
+});
+
+// ---- through the function's fetch handler -----------------------------------
+
+test("through the fetch handler: GET /call is 200 HTML with no-store", async () => {
+  const capture = captureLogs();
+  const env = {} as unknown as Env;
+  try {
+    const ok = await handler.fetch(new Request("https://unit.test/call"), env);
+    assert.equal(ok.status, 200);
+    assert.equal(ok.headers.get("content-type"), "text/html; charset=utf-8");
+    assert.equal(ok.headers.get("cache-control"), "no-store");
+    assert.ok((await ok.text()).startsWith("<!doctype html>"));
+  } finally {
+    capture.restore();
+  }
+});
+
+test("through the fetch handler: POST /call is 405, GET /health still ok", async () => {
+  const capture = captureLogs();
+  const env = {} as unknown as Env;
+  try {
+    const notAllowed = await handler.fetch(
+      new Request("https://unit.test/call", { method: "POST" }),
+      env,
+    );
+    assert.equal(notAllowed.status, 405);
+    assert.deepEqual(await notAllowed.json(), { error: "method not allowed" });
+
+    const health = await handler.fetch(new Request("https://unit.test/health"), env);
+    assert.equal(health.status, 200);
+    assert.deepEqual(await health.json(), { ok: true });
+  } finally {
+    capture.restore();
+  }
+});
+
+test("through the fetch handler: /call logs the usual request line", async () => {
+  const capture = captureLogs();
+  const env = {} as unknown as Env;
+  try {
+    await handler.fetch(new Request("https://unit.test/call"), env);
+    const lines = capture.lines.filter((l) => l.event === "request" && l.path === "/call");
+    assert.equal(lines.length, 1);
+    assert.equal(lines[0]!.method, "GET");
+    assert.equal(lines[0]!.status, 200);
+    assert.ok(typeof lines[0]!.request_id === "string");
+    assert.ok(typeof lines[0]!.duration_ms === "number");
+  } finally {
+    capture.restore();
+  }
 });

@@ -3,6 +3,7 @@
 // the fetch handler.
 //
 //  GET  /health            200, no dependencies
+//  GET  /call              200, the static browser call page, no dependencies
 //  GET  /health/deep        KV + actor + in-process MCP tools/list, 200/503
 //  GET  /metrics.json       aggregates from the Metrics actor, no auth,
 //                           Cache-Control: no-store (503 when the actor fails)
@@ -22,6 +23,7 @@ import { randomUUID } from "node:crypto";
 import { checkBearer } from "./auth.ts";
 import { MCP_TOKEN_ENV, TELNYX_PUBLIC_KEY_ENV } from "./auth.ts";
 import { deepHealth } from "./health.ts";
+import { callPageHtml } from "./callPage.ts";
 import { handleMcpPost } from "./mcp.ts";
 import { handleCaseGet } from "./cases.ts";
 import { handleVariablesWebhook } from "./webhook.ts";
@@ -57,6 +59,25 @@ export default {
       if (path === "/health") {
         if (method !== "GET") return respond(405, { error: "method not allowed" });
         return respond(200, { ok: true });
+      }
+
+      if (path === "/call") {
+        if (method !== "GET") return respond(405, { error: "method not allowed" });
+        const response = new Response(callPageHtml(), {
+          status: 200,
+          headers: {
+            "content-type": "text/html; charset=utf-8",
+            "cache-control": "no-store",
+          },
+        });
+        logLine("info", "request", {
+          request_id: requestId,
+          method,
+          path,
+          status: 200,
+          duration_ms: Date.now() - startedAt,
+        });
+        return response;
       }
 
       if (path === "/health/deep") {
