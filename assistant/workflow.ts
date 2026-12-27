@@ -293,11 +293,6 @@ export function buildEdges(careAssistantId: string): FlowEdge[] {
   const isHuman =
     "The caller has asked to speak with a human — a person, an agent, a colleague or a supervisor — " +
     "or asked to raise a ticket or make a complaint, or asked for a callback.";
-  // Spec 22: the goodbye edges are explicit. On chat Telnyx judges LLM edges
-  // in a separate call after each reply, so the old "has nothing further"
-  // wording fired as soon as the task was done — the assistant asked "anything
-  // else?" and, with no caller message in between, said goodbye itself.
-  const isDone = IS_DONE_PROMPT;
   return [
     // -- notice (speak): default advance --
     defaultEdge("e_notice_intent", N.notice, N.intent),
@@ -326,7 +321,7 @@ export function buildEdges(careAssistantId: string): FlowEdge[] {
       N.verify,
     ),
     assistantEdge("e_intent_care", N.intent, { type: "llm", prompt: isHuman }, careAssistantId),
-    llmEdge("e_intent_goodbye", N.intent, isDone, N.goodbye),
+    llmEdge("e_intent_goodbye", N.intent, IS_DONE_PROMPT, N.goodbye),
 
     // -- faq --
     careTimeoutEdge("e_faq_care_timeout", N.faq, ESCALATE_AFTER_SECS, careAssistantId),
@@ -337,7 +332,7 @@ export function buildEdges(careAssistantId: string): FlowEdge[] {
       N.verify_other,
     ),
     assistantEdge("e_faq_care", N.faq, { type: "llm", prompt: isHuman }, careAssistantId),
-    llmEdge("e_faq_goodbye", N.faq, isDone, N.goodbye),
+    llmEdge("e_faq_goodbye", N.faq, IS_DONE_PROMPT, N.goodbye),
 
     // -- verify (first parcel; deterministic edges are safe here: a
     //    conversation starts with `verified` = no, no edge returns to intent,
@@ -412,7 +407,7 @@ export function buildEdges(careAssistantId: string): FlowEdge[] {
       N.verify_other,
     ),
     assistantEdge("e_service_care", N.service, { type: "llm", prompt: isHuman }, careAssistantId),
-    llmEdge("e_service_goodbye", N.service, isDone, N.goodbye),
+    llmEdge("e_service_goodbye", N.service, IS_DONE_PROMPT, N.goodbye),
 
     // -- reschedule --
     varEqEdge("e_resched_off_expr", N.reschedule, "reschedule_enabled", "no", N.resched_off),
@@ -424,7 +419,7 @@ export function buildEdges(careAssistantId: string): FlowEdge[] {
       N.service,
     ),
     assistantEdge("e_reschedule_care", N.reschedule, { type: "llm", prompt: isHuman }, careAssistantId),
-    llmEdge("e_reschedule_goodbye", N.reschedule, isDone, N.goodbye),
+    llmEdge("e_reschedule_goodbye", N.reschedule, IS_DONE_PROMPT, N.goodbye),
 
     // -- speak nodes: default advance --
     assistantEdge("e_resched_off_care", N.resched_off, { type: "default" }, careAssistantId),
