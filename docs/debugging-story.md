@@ -388,5 +388,18 @@ the fix: 15/16, 16/16, 16/16 — scenarios 6, 10, 13 and 14 passed in all
 three; the one failure was scenario 7, where the assistant read
 `out_for_delivery` from `get_parcel_status` and refused correctly from the
 company facts without calling a booking tool, but the scenario only accepted
-a tool result with reason `not_reschedulable`. The voice retest has not been
-done yet.
+a tool result with reason `not_reschedulable`.
+
+The voice retest, 27 December 2026, replayed the same two recorded calls as
+before the fix, over the browser (`phone_call` channel), with specs 33 to 35
+live:
+
+| Call | Before | After |
+|---|---|---|
+| Person first, then a crushed parcel | reached the care desk, no ticket, "help you personally" | care desk, said it is not a person, ticket on the turn the damage was described, refused to book a window |
+| Ticket instead of a window, mid-booking | announced and stayed, no ticket | care desk, ticket on that turn |
+
+Both calls ended by themselves. Two calls is a check, not a rate. Seen in
+the same calls: 7.5 and 8.2 s from the end of the caller's request until the
+care desk spoke, and 8.4 s when it made the ticket on the next turn;
+`create_escalation_ticket` itself took 0.6 and 1.5 s in the backend logs.

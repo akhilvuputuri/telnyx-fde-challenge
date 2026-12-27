@@ -13,10 +13,14 @@ This page is the short list, in plain sentences.
   [`assistant/validate.ts`](../assistant/validate.ts) enforces that offline
   before every deploy. Live: the main assistant cannot create a ticket because
   the tool is not on its list, the care desk owns `create_escalation_ticket`,
-  and what held in every round is the tool scoping — scenario 13 asks the care desk to book a
-  slot, and in all four rounds after the spec-29 wording change no booking tool ran. The LLM
+  and what held in every round is the tool scoping — scenario 13 asks the care desk to book a slot, and in all four rounds after the spec-29 wording change no booking tool ran. The LLM
   edge judging is what misfired: scenario 10 failed twice (one late
-  hand-over, one early goodbye) and scenario 7 once — 3 of the 60 runs.
+  hand-over, one early goodbye) and scenario 7 once — 3 of the 60 runs. The
+  hand-over itself was confirmed on two browser voice calls on 27 December
+  2026, the same two recorded calls replayed with specs 33 to 35 live: the
+  care desk took over on both (saying it is not a person, making the ticket
+  on the turn the problem was described) and both calls ended by themselves —
+  two calls is a check, not a rate.
 - **Storage bindings reach inside a Stateful Actor's `alarm()`.** The docs show
   `[storage.cloudstorage.*]` bindings used from function code (`env.<BINDING>`
   in the fetch handler); no doc shows a binding inside an actor. It works: the
@@ -66,5 +70,11 @@ This page is the short list, in plain sentences.
 - **No phone number could be bought** for this account: Trial and Paid accounts
   are limited to local numbers of the account's own country, and a Singapore
   number needs company registration papers; a Trial account also accepts calls
-  only from its own verified number. So the dialled path is untested — the five
-  browser voice calls on Telnyx's `phone_call` channel are the closest evidence.
+  only from its own verified number. So the dialled path is untested — the browser
+  voice calls (five earlier ones and the two-call hand-over retest) on Telnyx's
+  `phone_call` channel are the closest evidence.
+- **The hand-over is silent for about 8 s.** On the retest's two voice calls,
+  7.5 and 8.2 s passed from the end of the caller's request until the care desk
+  spoke, and 8.4 s when it made the ticket on the next turn;
+  `create_escalation_ticket` itself took 0.6 and 1.5 s in the backend logs, so
+  the wait is not the backend tool.

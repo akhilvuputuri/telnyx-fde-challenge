@@ -121,8 +121,13 @@ conversation itself moved to the specialist: same conversation id,
 `CallSession` (the verification, the ticket) is one and the same actor. Be honest
 about the evidence: this exact path is chat-tested (scenarios 6 and 10 assert care
 is on record right after the asking turn, and that the reply on that turn asks
-nothing); over voice the hand-over has not been exercised — the five voice calls
-were all before the care desk existed.
+nothing), and it was confirmed on two browser voice calls — the retest of 27
+December 2026, with the current instructions live: the care desk took over on
+both, said it is not a person, and made the ticket on the turn the problem was
+described. Expect the hand-over to be quiet for a while: on those calls the care
+desk spoke 7.5 and 8.2 s after the caller stopped, and 8.4 s when it made the
+ticket on the next turn — two calls is a check, not a rate, and a call over a real
+phone number has not happened yet.
 
 ### 5:40-6:30 — The ticket's case file
 
@@ -329,8 +334,13 @@ For a technical audience, with the README as the backdrop:
     last two, played from recorded speech, booked only after the windows were read
     out and a further yes — and they measured that the platform injects
     `telnyx_conversation_id` itself on voice (`conversation_id_source` was
-    `telnyx`). The hand-over to the care desk is chat-tested but has not run on
-    voice; the goodbye and hand-over edges are LLM-judged and misfired 3 times in
+    `telnyx`). The hand-over to the care desk is chat-tested and was confirmed on
+    two browser voice calls in the 27 December retest: the care desk took over on
+    both, said it is not a person, and made the ticket on the turn the problem was
+    described — but the hand-over is quiet for about 8 s (7.5-8.2 s until the care
+    desk spoke, 8.4 s when it made the ticket on the next turn; the ticket tool
+    itself took 0.6 and 1.5 s), two calls is a check, not a rate, and no call has
+    run over a real phone number. The goodbye and hand-over edges are LLM-judged and misfired 3 times in
     60 live chat runs after the last change. The chat path is fully live and was
     exercised repeatedly: 15 scripted scenarios per round (reschedule and
     isolation run twice), real tool traffic visible in `/metrics.json`

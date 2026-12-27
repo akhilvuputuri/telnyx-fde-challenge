@@ -24,7 +24,7 @@ this is where each lives, whether it is live, and how it was tested.
 
 | Stretch goal | Where in the code | Live | How it was tested |
 |---|---|---|---|
-| Multi-assistant routing | [`assistant/workflow.ts`](assistant/workflow.ts) — every hand-over edge (complaint, human, ticket, timeout) targets the care assistant; [`assistant/config.ts`](assistant/config.ts) and [`assistant/deploy.ts`](assistant/deploy.ts) define and deploy `merlion-parcel-care` first | Yes — both assistants are on the Telnyx assistant platform; the hand-over was measured: the conversation id stays the same and `metadata.assistant_id` becomes the care assistant | Live chat: scenarios 6, 10, 13 and 14 assert the hand-over in every round (16 runs per round; 60 live runs that followed the spec-29 wording change — 3 LLM-edge misjudgements; the three rounds after spec 35 were 15/16, 16/16, 16/16 — 47 of 48, the one failure being scenario 7's own check, see [known limits](#known-limits)). `assistant/tests/spec27.test.ts` checks both graphs offline |
+| Multi-assistant routing | [`assistant/workflow.ts`](assistant/workflow.ts) — every hand-over edge (complaint, human, ticket, timeout) targets the care assistant; [`assistant/config.ts`](assistant/config.ts) and [`assistant/deploy.ts`](assistant/deploy.ts) define and deploy `merlion-parcel-care` first | Yes — both assistants are on the Telnyx assistant platform; the hand-over was measured: the conversation id stays the same and `metadata.assistant_id` becomes the care assistant, and the hand-over was then confirmed on two browser voice calls (27 December 2026, specs 33-35 live) | Live chat: scenarios 6, 10, 13 and 14 assert the hand-over in every round (16 runs per round; 60 live runs that followed the spec-29 wording change — 3 LLM-edge misjudgements; the three rounds after spec 35 were 15/16, 16/16, 16/16 — 47 of 48, the one failure being scenario 7's own check, see [known limits](#known-limits)). `assistant/tests/spec27.test.ts` checks both graphs offline |
 | Variable-comparison edges | `assistant/workflow.ts`: `verified == "yes"`, `verified == "locked"`, `reschedule_enabled == "no"`, `telnyx_conversation_duration_secs >= 600` | Yes — on live voice calls `flow_transitions` showed `n_intent -> n_service` by the expression edge | Measured on the voice calls (spec 23); unit tests in `assistant/tests/spec23.test.ts`; chat runs the LLM edges the expression edges mirror (chat has no stored variables) |
 | Actor alarms | `backend/src/actors/`: `DeliverySlot` (releases expired 3-minute holds), `CallSession` (hands the case file from its outbox), `CaseWriter` (writes it with backoff, gives up at 24 h); `watchdog/src`: `Watch` (arms every 20 s) | Yes — the watchdog has ticked every 20 s since 26 Dec ([status page](https://parcel-watchdog-eebcedfb-3.telnyxcompute.com/status.json)); case files land through the alarm | Unit tests: `hold-expiry.test.ts`, `spec26-casefiles.test.ts`, `spec31-case-writer.test.ts`, the watchdog suite. Live: the watchdog drill (detected in 35 s, tool named) and four case files written through the alarm on 27 Dec |
 | KV feature flags | [`backend/src/flags.ts`](backend/src/flags.ts) — KV key `flags/v1` in namespace `parcel-hotline-kv`, cached 60 s, served stale up to 10 min with a background refresh | Yes — [hotline](https://parcel-hotline-a8fbb8bc-9.telnyxcompute.com/health/deep) | Unit tests: `flag-budget.test.ts`, `spec21-flag-gate.test.ts`. Live chat with the flag off: 3 of 3 callers were told rescheduling was unavailable and got a ticket (spec 21 — before the care desk existed) |
@@ -476,10 +476,19 @@ to this scheme — files, dates and order unchanged.
   check (the assistant refused from the company facts without a booking tool, but
   the scenario only accepted a tool result with reason `not_reschedulable`), not an
   edge judgement. The hand-over was tested by voice once before the fix (one of two
-  calls handed over) and has not been retested by voice since. Stored-variable
+  calls handed over), and the same two calls replayed after the fix confirmed it:
+  the care desk took over on both — saying it is not a person, making the ticket on
+  the turn the damage was described in the first call and on the turn the ticket
+  was asked for in the second — and both calls ended by themselves. Two calls is a
+  check, not a rate. Stored-variable
   routing only works on voice, so chat conversations route via these LLM edges,
   which are less deterministic than the expression edges by nature (see
   [`docs/platform-notes.md`](docs/platform-notes.md)).
+- **The hand-over is silent for about 8 seconds.** On the retest's two voice
+  calls, 7.5 and 8.2 s passed from the end of the caller's request until the
+  care desk spoke, and 8.4 s when it made the ticket on the next turn;
+  `create_escalation_ticket` itself took 0.6 and 1.5 s in the backend logs, so
+  the wait is not the tool.
 - **MCP tools are not scoped per workflow node.** Measured: `tools_mode: "replace"` with no tools
   still ran the MCP tool, 3 of 3. The backend refuses parcel tools until the caller is verified
   instead, and spec 27 moved the ticket tool onto a second assistant whose `allowed_tools` are the
