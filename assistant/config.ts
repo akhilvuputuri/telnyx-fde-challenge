@@ -217,7 +217,16 @@ export function assistantPayload(hangupToolId: string, mcpServerId: string, care
     dynamic_variables_webhook_url: `${BACKEND_URL}/webhook/variables`,
     dynamic_variables_webhook_timeout_ms: WEBHOOK_TIMEOUT_MS,
     dynamic_variables: SAFE_DEFAULT_VARIABLES,
-    telephony_settings: { time_limit_secs: CALL_TIME_LIMIT_SECS },
+    // Browser calls stay on until the demo (spec 36): there is no phone
+    // number yet and the GET /call page needs this flag. The cost: anyone
+    // with the page can start a call that spends the account's credit, and
+    // every call still ends at CALL_TIME_LIMIT_SECS. Removing the
+    // supports_unauthenticated_web_calls line switches browser calls off at
+    // the next deploy.
+    telephony_settings: {
+      time_limit_secs: CALL_TIME_LIMIT_SECS,
+      supports_unauthenticated_web_calls: true,
+    },
     conversation_flow: buildConversationFlow(hangupToolId, careAssistantId),
     mcp_servers: [{ id: mcpServerId, allowed_tools: [...MAIN_ALLOWED_TOOLS] }],
     tools: [] as unknown[],
