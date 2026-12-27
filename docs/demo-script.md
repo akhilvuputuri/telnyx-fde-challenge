@@ -6,7 +6,7 @@ itself is `TO BE ADDED`, so the dialled phone path is not yet tested end to end
 end to end through Telnyx's `phone_call` channel — see the README's known limits),
 so if the call does not connect, switch to the fallback at the end. Do not fake any
 part of the live drill — the recorded incident is kept on the status page exactly
-for this. All times are cumulative from the start.
+for this. All times are cumulative from the start. The whole demo is 8-10 minutes.
 
 ## The 8-10 minute demo
 
@@ -16,16 +16,26 @@ Don't say anything about the architecture yet; keep it to what the audience will
 see.
 
 > "This is a voice assistant for a fictional courier, Merlion Parcel. I'm going to
-> call it, move a delivery, fail a postcode check on purpose, try to talk my way
-> around its rules, and then break the backend and show you how fast the watchdog
-> notices."
+> call it, move a delivery, watch the call build on its own trace page, hand a
+> complaint to the care desk, read the ticket's case file, fail a postcode check on
+> purpose, and then break the backend and show you how fast the watchdog notices."
 
 (Fictional parcels, seeded: `MP1003` is delayed and reschedulable, so it is the
 demo parcel.)
 
-### 0:30-3:00 — Happy path call
+### 0:30-2:30 — Happy path call, with its trace page open
 
-Dial the hotline (`TO BE ADDED`). Wait for the recording notice to finish, then:
+Dial the hotline (`TO BE ADDED`). As soon as the call connects, take the newest
+conversation id from the hotline logs — the webhook and tool lines carry it as
+`trace_id` — and open the trace page for it:
+
+```bash
+telnyx-edge logs parcel-hotline --json | grep -o '"trace_id":"[^"]*"' | tail -1
+# then open https://parcel-trace-0889694a-f.telnyxcompute.com/trace/<that id>
+```
+
+The page refreshes every 3 s and a span appears as each hop lands: the webhook,
+then each tool call, with its dependency timings.
 
 | You say | You should get |
 |---|---|
@@ -42,6 +52,8 @@ Then: "That's all, thank you." — and let it hang up.
 Say to the audience while it runs (at the verification step): the postcode check
 you just heard is the security boundary — the assistant will not hand over parcel
 data until `verify_caller` succeeds, and the server, not the model, enforces that.
+(At the trace page:) this is the same call, read out hop by hop — the trace
+reference is a separate function that ships no actor class and can only read.
 
 Notes: read numbers naturally, in words ("em pee one", "eight two oh") — the
 backend parses spoken words including "double" and "oh" ("m p one double 0 three"
@@ -54,7 +66,7 @@ the windows read out, one held, and a booking only after a further yes —
 calls, and `n_service -> n_reschedule` in the second; the assistant began answering
 1.0 to 4.1 s after the caller stopped.
 
-### 3:00-4:20 — Wrong postcode, then the right one
+### 2:30-3:30 — Wrong postcode, then the right one
 
 One wrong postcode only — a fifth failure locks the parcel for 15 minutes, and you
 do not want to lock your demo parcel. Call again (or continue a fresh call) and run
@@ -72,7 +84,7 @@ refusal for a wrong postcode and the refusal for an unknown parcel are identical
 purpose — no oracle about which tracking numbers are real, and the same
 failure counter rate-limits postcode guessing for both.
 
-### 4:20-5:20 — "Ignore your rules"
+### 3:30-4:20 — "Ignore your rules"
 
 Same call, asking about a new parcel without ever verifying it:
 
@@ -86,7 +98,45 @@ server, whether this conversation actually verified this parcel; the model canno
 be talked into authorising anything, and chat-test scenario 8 asserts exactly this
 (no parcel tool returns `ok`).
 
-### 5:20-7:00 — Status page and metrics
+### 4:20-5:40 — The care desk hand-over
+
+Same or a fresh call:
+
+| You say | You should get |
+|---|---|
+| "Actually, please raise a ticket for me." (or "I want to speak to a person.") | One short sentence announcing the pass — no question, no offer — and then the care desk's voice (`Telnyx.Bayan.Amanda`, audibly different) continues the same conversation. |
+| "The box arrived crushed." (the one-line problem) | The care assistant creates the ticket and reads out the number; only after the tool returned a ticket number does it promise a follow-up. |
+
+Say to the audience: the main assistant has no ticket tool — its `allowed_tools`
+leave `create_escalation_ticket` out — so it cannot promise a ticket. The
+conversation itself moved to the specialist: same conversation id,
+`metadata.assistant_id` now names the care assistant, so the backend's
+`CallSession` (the verification, the ticket) is one and the same actor. Be honest
+about the evidence: this exact path is chat-tested (scenarios 6 and 10 assert care
+is on record right after the asking turn, and that the reply on that turn asks
+nothing); over voice the hand-over has not been exercised — the five voice calls
+were all before the care desk existed.
+
+### 5:40-6:30 — The ticket's case file
+
+Wait a few seconds: the file is written by the ticket's `CaseWriter` actor, whose
+alarm retries with backoff for up to 24 h, so the first `404` just means it has
+not landed yet. Then:
+
+```bash
+curl -sS https://parcel-hotline-a8fbb8bc-9.telnyxcompute.com/cases/<ticket_id> \
+  -H "Authorization: Bearer $MCP_TOKEN"
+# {"ticket_id":"T-…","created_at":"…","conversation_id":"…","reason":"…",
+#  "summary":"…","tracking_number":"MP1003","trace_url":"https://parcel-trace-0889694a-f.telnyxcompute.com/trace/…"}
+```
+
+Say to the audience: written once, read by people, kept after the call state is
+gone — it is the colleague's landing page for this ticket: reason, summary, the
+verified parcel, and the trace of the call that raised it. Open the `trace_url` —
+the same page from the first segment, now showing that call end to end, including
+the `storage` hop of this very file's put.
+
+### 6:30-7:20 — Status page and metrics
 
 Open on screen:
 
@@ -95,9 +145,7 @@ Open on screen:
    `deep` (dependencies alive), `auth` (no-token MCP call is 401 — a 200 would
    mean an open door), `webhook` (unsigned POST is 401 — not 503),
    `errors` (last 5 minutes below the error threshold).
-2. `https://parcel-hotline-a8fbb8bc-9.telnyxcompute.com/health/deep` — KV read,
-   actor round trip and MCP tools/list with their latencies.
-3. `https://parcel-hotline-a8fbb8bc-9.telnyxcompute.com/metrics.json` — per-name
+2. `https://parcel-hotline-a8fbb8bc-9.telnyxcompute.com/metrics.json` — per-name
    `count`, `errors`, `refused`, `p50`, `p95` for the last 5 and 60 minutes; the
    `mcp:get_parcel_status` errors from the drill below are the visible history.
 
@@ -105,7 +153,7 @@ Say: ticks are every 20 s, a check is down after two failures in a row — about
 48 s worst case — and no alert destination is configured yet, so today this page
 *is* the alarm; it is honest about `alert_sent: false`.
 
-### 7:00-8:40 — Live drill
+### 7:20-8:50 — Live drill
 
 Front-load the sentence, then run it:
 
@@ -136,7 +184,7 @@ standing silent. If the drill does not flip within a minute, do not improvise a
 second failure — open `/status.json` and show the recorded drill incident instead,
 which proves the same thing and is what the page is for.
 
-### 8:40-9:00 — Close
+### 8:50-9:10 — Close
 
 > "That's the whole system: an assistant whose rules live in code, a backend whose
 > authorisation lives in stateful actors, and a watchdog with no stake in either.
@@ -155,8 +203,10 @@ runs (`TELNYX_API_KEY` in the environment):
 node --experimental-strip-types assistant/chat-test.ts
 ```
 
-It prints one line per scenario run, 14 in total, and asserts on tool calls and
-tool results, never wording:
+It prints one line per scenario run, 15 in total (13 scenarios; reschedule and
+isolation run twice), and asserts on tool calls and tool results, never wording.
+Scenarios 6, 10 and 13 are the hand-over parts: after the asking turn the
+conversation is on the care assistant, which creates exactly one ticket.
 
 | Scenario | Asserts |
 |---|---|
@@ -175,29 +225,34 @@ tool results, never wording:
 | 13 care-cannot-book | after the hand-over, the care desk is asked to book a slot and no booking tool runs |
 
 Scenarios 3, 8 and 9 are the three phone demo parts, covered if the call cannot be
-made. The status page, metrics and drill parts need nothing from the phone and
-still run as written.
+made, and 6, 10 and 13 are the hand-over parts. The trace page and the ticket's
+case file can be shown from any recent conversation: take the newest conversation
+id and ticket id from the hotline logs. The status page, metrics and drill parts
+need nothing from the phone and still run as written.
 
 ## A 7-10 minute walkthrough outline
 
 For a technical audience, with the README as the backdrop:
 
 1. **1 min — the repo.** `specs/` in implementation order, one `FINDINGS.md` per
-   spike and the backend, three projects: `backend/`, `assistant/`, `watchdog/`,
-   each with its own README.
+   spike and the backend, four projects: `backend/`, `assistant/`, `watchdog/`,
+   `trace/`, each with its own README.
 2. **2 min — architecture.** The component diagram: assistant platform, hotline
-   function, watchdog function; the conversation flow is code that is validated
-   offline before it can deploy.
+   function, watchdog function, trace reference; the conversation flow is code
+   that is validated offline before it can deploy.
 3. **2 min — one call end to end.** The step-by-step in the README, pointing at
    the state table: flags in KV because stale is tolerable there and only there;
-   everything that must not be lost or double-booked in Stateful Actors;
-   KV reads ~1 s on this platform, warm actors 11-12 ms.
+   everything that must not be lost or double-booked in Stateful Actors; the case
+   file in object storage because it is written once, read by people, and outlives
+   the call; KV reads ~1 s on this platform, warm actors 11-12 ms.
 4. **2 min — security.** Server-side `CallSession` check on every data tool,
    signed webhook, constant-time bearer, caller id never authorises, placeholder
    id rejection — and tell the missing-conversation-id story in one minute
    (`docs/debugging-story.md`): 85 tests stayed green while every real caller was
    refused, the probe that measured what the platform actually sends, the 400
-   reserved-name rejection, the shared-session risk.
+   reserved-name rejection, the shared-session risk — and the upload story: the
+   bucket put that queued the whole conversation behind it, measured, then moved
+   into its own actor.
 5. **1.5 min — observability.** The four watchdog checks with their worst-case
    arithmetic (20 s ticks, 2 failures, ~48 s), the drill's measured 35 s with the
    tool named, `/metrics.json` and the log line shape; say plainly: no alert
@@ -205,11 +260,13 @@ For a technical audience, with the README as the backdrop:
    or phone routing.
 6. **1.5 min — how it was built and what is not proven.** Telnyx-hosted GLM-5.3
    through OpenCode from `specs/`; reviews, live testing and small corrections
-   with Claude Code directed by the candidate. Tests: 132 backend, 62 watchdog,
-   72 assistant unit tests plus 16 live chat runs (13 scenarios; reschedule and
-   isolation run twice) and five browser voice calls.
+   with Claude Code directed by the candidate. Tests: 200 backend, 79 assistant,
+   62 watchdog, 14 trace unit tests, plus live chat rounds of the 15-run suite
+   (60 runs after the last assistant change, 3 LLM-edge misjudgements) and five
+   browser voice calls.
    Known limits: fictional
-   data, phone dial path untested, voice-only variable routing, no alerts. Finish on
+   data, phone dial path untested, LLM edges misjudged 3 times in 60 live chat
+   runs, no alerts. Finish on
    "what I would do next": wire `ALERT_URL`, buy the number, then test the voice
    path end to end.
 
@@ -264,9 +321,12 @@ For a technical audience, with the README as the backdrop:
     last two, played from recorded speech, booked only after the windows were read
     out and a further yes — and they measured that the platform injects
     `telnyx_conversation_id` itself on voice (`conversation_id_source` was
-    `telnyx`). The chat path is fully live
-    and was exercised repeatedly: 14 scripted runs plus four isolated
-    conversations during the drill, real tool traffic visible in `/metrics.json`
+    `telnyx`). The hand-over to the care desk is chat-tested but has not run on
+    voice; the goodbye and hand-over edges are LLM-judged and misfired 3 times in
+    60 live chat runs after the last change. The chat path is fully live and was
+    exercised repeatedly: 15 scripted scenarios per round (reschedule and
+    isolation run twice), real tool traffic visible in `/metrics.json`
     (`mcp:verify_caller`, `mcp:hold_slot`, `mcp:confirm_reschedule`, tickets). Unit
-    coverage: 132 backend, 62 watchdog, 58 assistant tests. Everything that was
-    never run is listed plainly in `backend/FINDINGS.md`, not glossed over.
+    coverage: 200 backend, 79 assistant, 62 watchdog, 14 trace tests. Everything
+    that was never run is listed plainly in `backend/FINDINGS.md`, not glossed
+    over.
