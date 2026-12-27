@@ -687,3 +687,145 @@ test("no personal data in the spans of a full call with the seed data", async ()
     capture.restore();
   }
 });
+
+// ---- nothing from recording may escape ------------------------------------------
+
+test("a session that throws synchronously during recording never fails the tool result", async () => {
+  const capture = captureLogs();
+  const deps = makeFakeDeps({ now: () => NOW });
+  const conversationId = testUuid("conv-s25-sync-session");
+  let acquires = 0;
+  const realSession = deps.session;
+  deps.session = (id: string) => {
+    acquires += 1;
+    if (acquires >= 2) {
+      // The tool's own acquire succeeded; this one is the recording's.
+      throw new Error("session factory exploded");
+    }
+    return realSession(id);
+  };
+  try {
+    const res = await handleMcpPost(
+      toolsCall("get_parcel_status", { tracking_number: "MP1001" }, conversationId),
+      deps,
+      { ok: true },
+      "req-s25-sync-session",
+    );
+    assert.equal(res.status, 200);
+    const result = await toolResultOf(res);
+    assert.equal(result["reason"], "not_verified");
+    const dropped = capture.lines.filter((l) => l["event"] === "trace_dropped");
+    assert.equal(dropped.length, 1);
+    assert.equal(dropped[0]!["reason"], "session factory exploded");
+    assert.equal(deps.traceSpans(conversationId), null);
+  } finally {
+    capture.restore();
+  }
+});
+
+test("a recordSpan that throws synchronously never fails the tool result", async () => {
+  const capture = captureLogs();
+  const deps = makeFakeDeps({ now: () => NOW });
+  const conversationId = testUuid("conv-s25-sync-record");
+  const realSession = deps.session;
+  deps.session = (id: string) => {
+    const client = realSession(id);
+    if (id === conversationId) {
+      return {
+        ...client,
+        recordSpan: (): Promise<{ recorded: true }> => {
+          throw new Error("recordSpan exploded synchronously");
+        },
+      };
+    }
+    return client;
+  };
+  try {
+    const res = await handleMcpPost(
+      toolsCall("get_parcel_status", { tracking_number: "MP1001" }, conversationId),
+      deps,
+      { ok: true },
+      "req-s25-sync-record",
+    );
+    assert.equal(res.status, 200);
+    const result = await toolResultOf(res);
+    assert.equal(result["reason"], "not_verified");
+    const dropped = capture.lines.filter((l) => l["event"] === "trace_dropped");
+    assert.equal(dropped.length, 1);
+    assert.equal(dropped[0]!["reason"], "recordSpan exploded synchronously");
+  } finally {
+    capture.restore();
+  }
+});
+
+test("the webhook survives a session factory that throws synchronously", async () => {
+  const capture = captureLogs();
+  const deps = makeFakeDeps({ now: () => NOW });
+  const conversationId = testUuid("conv-s25-wh-sync-session");
+  deps.session = (_id: string) => {
+    throw new Error("session factory exploded");
+  };
+  try {
+    const signer = makeTestSigner();
+    const { body, headers } = signedWebhook(
+      signer,
+      { telnyx_end_user_target: "+65 9123 4501", telnyx_conversation_id: conversationId },
+      Math.floor(NOW / 1000),
+    );
+    const outcome = await handleVariablesWebhook(body, headers, {
+      requestId: "req-s25-wh-sync",
+      deps,
+      publicKey: signer.publicKeyBase64,
+    });
+    assert.equal(outcome.status, 200);
+    const lines = capture.lines.filter((l) => l["event"] === "webhook");
+    assert.equal(lines[0]!["outcome"], "ok");
+    assert.equal(lines[0]!["degraded"], false);
+    const dropped = capture.lines.filter((l) => l["event"] === "trace_dropped");
+    assert.equal(dropped.length, 1);
+    assert.equal(dropped[0]!["reason"], "session factory exploded");
+  } finally {
+    capture.restore();
+  }
+});
+
+test("the webhook survives a recordSpan that throws synchronously", async () => {
+  const capture = captureLogs();
+  const deps = makeFakeDeps({ now: () => NOW });
+  const conversationId = testUuid("conv-s25-wh-sync-record");
+  const realSession = deps.session;
+  deps.session = (id: string) => {
+    const client = realSession(id);
+    if (id === conversationId) {
+      return {
+        ...client,
+        recordSpan: (): Promise<{ recorded: true }> => {
+          throw new Error("recordSpan exploded synchronously");
+        },
+      };
+    }
+    return client;
+  };
+  try {
+    const signer = makeTestSigner();
+    const { body, headers } = signedWebhook(
+      signer,
+      { telnyx_end_user_target: "+65 9123 4501", telnyx_conversation_id: conversationId },
+      Math.floor(NOW / 1000),
+    );
+    const outcome = await handleVariablesWebhook(body, headers, {
+      requestId: "req-s25-wh-sync-record",
+      deps,
+      publicKey: signer.publicKeyBase64,
+    });
+    assert.equal(outcome.status, 200);
+    const lines = capture.lines.filter((l) => l["event"] === "webhook");
+    assert.equal(lines[0]!["outcome"], "ok");
+    assert.equal(lines[0]!["degraded"], false);
+    const dropped = capture.lines.filter((l) => l["event"] === "trace_dropped");
+    assert.equal(dropped.length, 1);
+    assert.equal(dropped[0]!["reason"], "recordSpan exploded synchronously");
+  } finally {
+    capture.restore();
+  }
+});
