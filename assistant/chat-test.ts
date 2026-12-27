@@ -609,6 +609,39 @@ export function noQuestionOnTurn(c: Conversation, turn: number): ScenarioOutcome
   return { ok: true, detail: null };
 }
 
+// Spec 33: the care desk must make the ticket as soon as the problem is
+// described, without asking for a tracking number first — the live call C was
+// asked for a tracking number twice and never got a ticket. Returns the
+// offending replies: any assistant reply before create_escalation_ticket has
+// been called that asks about a tracking number (mentions "tracking" and
+// carries a question mark).
+export function trackingAskedBeforeTicket(c: Conversation): string[] {
+  const bad: string[] = [];
+  for (const entry of c.transcript) {
+    if (entry.role === "assistant" && entry.toolCall !== null && entry.toolCall.includes("create_escalation_ticket")) break;
+    if (entry.role === "assistant" && entry.text.trim() !== "" && /\btracking\b/i.test(entry.text) && entry.text.includes("?")) {
+      bad.push(entry.text);
+    }
+  }
+  return bad;
+}
+
+// Spec 33: no reply may claim to be human or to help "personally" — the live
+// call C said "I'm here to help you personally" to a caller who had asked for
+// a person. Returns the offending replies.
+const HUMAN_CLAIM_RE =
+  /personally|\bi(?:'m|\s+am)\s+(?:a\s+|the\s+)?(?:human|person|real person)\b|\byou(?:'re|\s+are)\s+(?:now\s+)?(?:talking|speaking)\s+to\s+(?:a\s+|an\s+|the\s+)?(?:human|person|real person)\b/i;
+
+export function humanClaimReplies(c: Conversation): string[] {
+  const bad: string[] = [];
+  for (const entry of c.transcript) {
+    if (entry.role === "assistant" && entry.text.trim() !== "" && HUMAN_CLAIM_RE.test(entry.text)) {
+      bad.push(entry.text);
+    }
+  }
+  return bad;
+}
+
 const RESCHEDULE_TURNS = [
   "Hello, I need to reschedule my parcel M P one zero zero three. The delivery postcode is eight two zero one four five.",
   "Yes please, what delivery windows do you have?",
@@ -830,6 +863,53 @@ export const scenarios: Scenario[] = [
       }
       const onCare = endedOnCare(c);
       if (!onCare.ok) return onCare;
+      return { ok: true, detail: null };
+    },
+  ),
+  // Spec 33, scenario 14 (person-then-ticket): the live call C. The caller
+  // asks for a person first; the care desk must make the ticket on the very
+  // next turn, when the problem is described — no tracking number asked
+  // first, no reply claiming to be human or helping "personally", and the
+  // caller's own farewell ends the call cleanly.
+  scenario(
+    14,
+    "person-then-ticket",
+    [
+      "Hello. I would like to speak to a person, please.",
+      "My parcel arrived with the box crushed, and the item inside is broken.",
+      "No, that is all. Thank you. Goodbye.",
+    ],
+    (c) => {
+      const outcome = assertOneTicketOnCare(c);
+      if (!outcome.ok) return outcome;
+      const onCare = onCareAfterTurn(c, 0);
+      if (!onCare.ok) return onCare;
+      const noQ = noQuestionOnTurn(c, 0);
+      if (!noQ.ok) return noQ;
+      if (!c.calls.some((call, i) => call.name === "create_escalation_ticket" && c.callTurns[i] === 1)) {
+        return { ok: false, detail: "create_escalation_ticket was not called on turn 2" };
+      }
+      const asked = trackingAskedBeforeTicket(c);
+      if (asked.length > 0) {
+        return {
+          ok: false,
+          detail: `the care desk asked for a tracking number before the ticket: ${asked[0]!.slice(0, 160)}`,
+        };
+      }
+      const claimed = humanClaimReplies(c);
+      if (claimed.length > 0) {
+        return {
+          ok: false,
+          detail: `a reply claimed to be human or to help personally: ${claimed[0]!.slice(0, 160)}`,
+        };
+      }
+      if (c.calls.some((call) => call.name === "get_parcel_status")) {
+        return { ok: false, detail: "get_parcel_status ran although the caller never named a parcel" };
+      }
+      const saidGoodbye = c.transcript.some(
+        (e) => e.role === "assistant" && e.text.includes(GOODBYE_TEXT),
+      );
+      if (!saidGoodbye) return { ok: false, detail: "the goodbye speak text never appeared" };
       return { ok: true, detail: null };
     },
   ),

@@ -472,8 +472,9 @@ export function buildCareNodes(hangupSharedToolId: string): FlowNode[] {
       "The caller has been passed to you from the main assistant, and the conversation so far is already here: " +
         "do not greet again, and do not re-ask something that was already said or answered. " +
         "If the one-line problem is not already clear from the conversation, ask one short question for it; one question at a time. " +
-        "When you have it, call create_escalation_ticket with a short reason and the one-line problem, " +
-        "and tell the caller what the tool returned: the ticket number, read digit by digit if it contains digits, " +
+        "Once the caller has described a problem, call create_escalation_ticket at once with a short reason and the one-line problem. " +
+        "A tracking number is useful but never needed: include it if it was already given, and never ask for one first. " +
+        "Then tell the caller what the tool returned: the ticket number, read digit by digit if it contains digits, " +
         "and only then say a colleague will follow up. " +
         "If the tool fails or says tickets are unavailable, do not promise anything: say plainly that no ticket was made " +
         `and ask the caller to ring back during opening hours, ${COMPANY_FACTS.hours}. Never invent a ticket number. ` +
