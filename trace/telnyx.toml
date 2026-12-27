@@ -1,0 +1,15 @@
+name = "parcel-trace"
+main = "src/index.ts"
+compatibility_date = "2026-05-01"
+
+# A reference for the shared CallSession actor: parcel-hotline (backend/)
+# ships the actor class; this function ships no class and binds the same
+# actor type under its own binding name, so both functions talk to one
+# durable actor and its state.
+[[actors]]
+binding = "CALL_TRACE"
+type = "CallSession"
+
+[edge_compute]
+func_id = "0889694a-fd4e-4f2f-a327-195943673538"
+func_name = "parcel-trace"

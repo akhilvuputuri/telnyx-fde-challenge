@@ -114,6 +114,42 @@ refusals (`not_verified`, `not_reschedulable`, wrong postcode, …) count as
 /metrics.json` aggregates the last 5 and 60 minutes per name (count, errors,
 refused, p50, p95).
 
+## Tracing
+
+The backend owns the shared `CallSession` actor, and it also writes the
+call's trace there: one span per hop that touches the conversation, under a
+storage key of its own (`trace`), newest 200 kept — separate from the
+`state` key that holds the verified parcel and ticket. A span is
+`{at, hop: "webhook"|"mcp"|"storage", name, request_id, outcome, reason,
+duration_ms, deps: [{dep, ms, outcome}]}`:
+
+- **tools/call** writes one span per call (hop `mcp`, name = tool) with the
+  dependency timings the tool already measured (`Parcel.getView`,
+  `kv.flags`, …). Recording never changes or fails the result and adds at
+  most 250 ms — past that the write is dropped and logged as
+  `trace_dropped`.
+- **the webhook** sends one read-only `trace()` RPC to the shared actor the
+  moment its flags and profile lookups begin — in parallel with them — and
+  that is what warms the `CallSession` actor, whose cold start (measured
+  728 ms) used to land inside the first verify of a live call; when the
+  answer is built it sends one `recordSpan` RPC with the complete span.
+  Neither call is waited for past the moment the webhook's own answer is
+  ready, so neither can delay or degrade the response; failures are logged
+  (`trace_warm_failed`, `trace_dropped`). The live timing of the warmed
+  first verify is a measurement for the reviewer's release run.
+- **trace_id is the conversation id everywhere** (the actor is named by it),
+  and the spans carry no personal data by construction: the actor rebuilds
+  every span from a fixed whitelist of fields, so a name, postcode, phone
+  number, tool argument, `say` text or tracking number has no field to
+  land in. `backend/tests/spec25-trace.test.ts` runs every tool with the
+  seed data and asserts none of it appears in the spans.
+
+Reading traces back is the job of the `trace/` reference function, which
+binds the same actor type (`CALL_TRACE`) and ships no class — see
+[`trace/README.md`](../trace/README.md) for the full story of what is
+shared, who owns it, and why sharing beats a second store or a call back
+into the backend.
+
 ## Layout
 
 ```
@@ -136,8 +172,12 @@ src/seed.ts            the six fictional parcels
 src/log.ts             one JSON line per event (masked phones, no postcodes)
 src/metrics.ts         per-request sample recorder + the one post-response
                        Metrics actor call; error/refusal classification
-src/actors/*.ts        Parcel, DeliverySlot, CallerProfile, CallSession,
-                       Metrics (per-minute buckets, 60-minute retention)
+src/trace.ts           span recording helpers: the 250 ms cap on the tool
+                       path, the webhook's parallel write, trace_dropped
+                       logging; recording never fails a response
+src/actors/*.ts        Parcel, DeliverySlot, CallerProfile, CallSession
+                       (verified parcel + ticket + call-trace spans, shared
+                       with the trace/ reference), Metrics
 tests/*.test.ts        node:test suite; tests/fakes.ts hosts the REAL actor
                        classes over an in-memory ctx/storage + alarm
 ```
@@ -146,7 +186,7 @@ tests/*.test.ts        node:test suite; tests/fakes.ts hosts the REAL actor
 
 ```bash
 npm install          # once
-npm test             # node --test tests/*.test.ts (~132 tests, <5 s)
+npm test             # node --test tests/*.test.ts (~151 tests, <5 s)
 npx tsc --noEmit     # strict typecheck (src + tests)
 ```
 

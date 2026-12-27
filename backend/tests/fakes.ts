@@ -18,6 +18,8 @@ import { CallerProfile } from "../src/actors/callerProfile.ts";
 import type { ProfileState } from "../src/actors/callerProfile.ts";
 import { PROFILE_STATE_KEY } from "../src/actors/callerProfile.ts";
 import { CallSession } from "../src/actors/callSession.ts";
+import { TRACE_KEY } from "../src/actors/callSession.ts";
+import type { TraceSpan } from "../src/actors/callSession.ts";
 import { Metrics } from "../src/actors/metrics.ts";
 import type { MetricsState, MetricsReport } from "../src/actors/metrics.ts";
 import { METRICS_STATE_KEY } from "../src/actors/metrics.ts";
@@ -137,6 +139,7 @@ export interface FakeDeps extends HotlineDeps {
   parcelState(tracking: string): ParcelState | null;
   profileState(digits: string): ProfileState | null;
   metricsState(): MetricsState | null;
+  traceSpans(conversationId: string): TraceSpan[] | null;
   recordCalls(): MetricSample[][]; // each record() call's samples, in order
 }
 
@@ -279,6 +282,8 @@ export function makeFakeDeps(opts: FakeDepsOptions = {}): FakeDeps {
         isVerifiedForParcel: (tracking: string) =>
           mutex.run(() => actor.isVerifiedForParcel(tracking)),
         ensureTicket: (t: number) => mutex.run(() => actor.ensureTicket(t)),
+        recordSpan: (span: TraceSpan) => mutex.run(() => actor.recordSpan(span)),
+        trace: () => mutex.run(() => actor.trace()),
       };
     },
 
@@ -332,6 +337,15 @@ export function makeFakeDeps(opts: FakeDepsOptions = {}): FakeDeps {
       return (host.map.get(METRICS_STATE_KEY) as MetricsState | undefined) ?? null;
     },
 
+    // The conversation's recorded spans, oldest first (null when the trace
+    // key was never written — trace() itself never creates it).
+    traceSpans: (conversationId: string): TraceSpan[] | null => {
+      const entry = sessions.get(conversationId);
+      if (entry === undefined) return null;
+      const stored = entry.host.map.get(TRACE_KEY);
+      return stored === undefined ? null : (stored as TraceSpan[]);
+    },
+
     recordCalls: (): MetricSample[][] => calls.map((c) => c.map((s) => ({ ...s }))),
   };
 }
@@ -356,6 +370,7 @@ export function toolCtx(
     metrics: opts.metrics ?? new MetricsRecorder(),
     actorMs: 0,
     kvMs: 0,
+    depSpans: [],
   };
 }
 

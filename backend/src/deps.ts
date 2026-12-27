@@ -7,6 +7,7 @@ import { FLAGS_KV_KEY, FlagsService } from "./flags.ts";
 import type { ParcelView, VerifyOutcomeCode } from "./actors/parcel.ts";
 import type { HoldResult, ConfirmResult } from "./actors/deliverySlot.ts";
 import type { ProfileSnapshot } from "./actors/callerProfile.ts";
+import type { TraceSpan } from "./actors/callSession.ts";
 import type { MetricsClient } from "./metrics.ts";
 
 export interface ParcelClient {
@@ -41,6 +42,11 @@ export interface SessionClient {
   recordVerifiedParcel(tracking: string, now: number): Promise<{ recorded: true }>;
   isVerifiedForParcel(tracking: string): Promise<boolean>;
   ensureTicket(now: number): Promise<{ ticket_id: string; created: boolean }>;
+  // One span per hop, rebuilt from a whitelist inside the actor (spec 25).
+  recordSpan(span: TraceSpan): Promise<{ recorded: true }>;
+  // Read-only: the webhook sends this first, in parallel with its lookups,
+  // so the shared actor is warm before the first tools/call of a live call.
+  trace(): Promise<TraceSpan[] | null>;
 }
 
 export interface HotlineDeps {
