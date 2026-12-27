@@ -160,7 +160,7 @@ graphs offline before every deploy. Full diagrams, including the workflows:
 ### One call, step by step
 
 What `assistant/workflow.ts`, the webhook and the tools actually do on a call with
-one parcel (five browser voice calls have passed end to end; the dialled phone
+one parcel (browser voice calls have passed end to end; the dialled phone
 path is not yet tested — each step is also tested separately, as noted):
 
 1. The caller dials the hotline number (pending) and is connected to the
@@ -450,7 +450,7 @@ to this scheme — files, dates and order unchanged.
 - **The telephone dial path is not yet tested.** There is no number yet:
   Telnyx limits Trial and Paid accounts to local numbers of the account's own country, and a
   Singapore number needs company registration papers. A Trial account also accepts calls
-  only from its own verified number. Five browser voice calls (27 December 2026) did
+  only from its own verified number. The browser voice calls (27 December 2026) did
   pass end to end through Telnyx's `phone_call` channel: the first three each
   connected, used the right tools and hung up, and two more after the spec-23
   fixes, played from recorded speech, read the windows out, held one, and booked

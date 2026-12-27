@@ -214,7 +214,7 @@ runs (`TELNYX_API_KEY` in the environment):
 node --experimental-strip-types assistant/chat-test.ts
 ```
 
-It prints one line per scenario run, 15 in total (13 scenarios; reschedule and
+It prints one line per scenario run, 16 in total (14 scenarios; reschedule and
 isolation run twice), and asserts on tool calls and tool results, never wording.
 Scenarios 6, 10 and 13 are the hand-over parts: after the asking turn the
 conversation is on the care assistant, which creates exactly one ticket.
@@ -333,7 +333,7 @@ For a technical audience, with the README as the backdrop:
    refuses, never silently enabling a switched-off feature. The watchdog's `deep`
    check catches the outage within about a minute.
 10. **What is unproven?** The dialled phone end to end: the number is pending, and
-    the account is a Trial account, which restricts inbound callers. Five browser
+    the account is a Trial account, which restricts inbound callers. The browser
     voice calls have passed end to end through Telnyx's `phone_call` channel — the
     last two, played from recorded speech, booked only after the windows were read
     out and a further yes — and they measured that the platform injects
