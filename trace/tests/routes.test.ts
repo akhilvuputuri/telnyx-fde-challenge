@@ -242,3 +242,16 @@ test("every response logs one JSON object with ts, level, event, request_id, dur
     capture.restore();
   }
 });
+
+test("the index page renders its <conversation id> placeholder escaped", async () => {
+  const capture = captureLogs();
+  const binding = makeStubBinding();
+  try {
+    const html = await (await handler.fetch(req("/"), binding.env())).text();
+    assert.equal(html.includes("<conversation"), false, "raw placeholder in index page");
+    assert.ok(html.includes("&" + "lt;conversation id&" + "gt;"));
+    assert.ok(html.includes("/trace/"));
+  } finally {
+    capture.restore();
+  }
+});

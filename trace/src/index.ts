@@ -1,7 +1,8 @@
 // A reference for the shared CallSession actor: parcel-hotline (backend/)
 // ships the CallSession class and owns its spans; this function declares the
-// same actor type under its own binding and ships no class, so both
-// functions read and write one durable state.
+// same actor type under its own binding and ships no class. It only reads —
+// trace() is the one method on its stub, so it cannot write a span or touch
+// the conversation's verification state.
 
 import { errorMessage, logLine } from "./log.ts";
 import { renderErrorPage, renderIndexPage, renderTracePage, renderUnknownPage } from "./page.ts";

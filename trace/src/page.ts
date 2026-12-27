@@ -124,8 +124,8 @@ export function renderIndexPage(): string {
     `<p class="note">A read-only reference for one call's whole path. ` +
     `The spans live in the shared CallSession actor that the parcel-hotline ` +
     `backend owns; this function only reads them.</p>` +
-    `<p class="note">Open <code>/trace/<conversation id></code> for the ` +
-    `timeline, or <code>/trace/<conversation id>.json</code> for the same ` +
+    `<p class="note">Open <code>/trace/${LT}conversation id${GT}</code> for the ` +
+    `timeline, or <code>/trace/${LT}conversation id${GT}.json</code> for the same ` +
     `spans as JSON. Unknown or empty conversations answer 404; a path segment ` +
     `that is not a UUID answers 400.</p>\n` +
     `</body>\n</html>\n`
