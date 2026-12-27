@@ -10,6 +10,7 @@
 import type { HotlineDeps } from "./deps.ts";
 import type { ParcelClient, SessionClient, SlotClient } from "./deps.ts";
 import type { ParcelView } from "./actors/parcel.ts";
+import type { SpanDep } from "./actors/callSession.ts";
 import type { SlotInfo, Region } from "./slots.ts";
 import { parseSlotId, upcomingSlots } from "./slots.ts";
 import { reschedulableStatus, statusPhrase } from "./seed.ts";
@@ -56,6 +57,9 @@ export interface ToolContext {
   // Timings accumulated for the summary tool_call log line.
   actorMs: number;
   kvMs: number;
+  // Spec 25: every dependency call inside the tool records one entry here
+  // ({dep, ms, outcome}); the tools/call span carries them as its deps.
+  depSpans: SpanDep[];
   // Spec 23: the flags read started once per tools/call, before any tool
   // logic; the flag gates await this same read, so a slow KV read overlaps
   // the verification and parcel lookups instead of queueing behind them.
@@ -197,6 +201,7 @@ async function timedActor<T>(
     const value = await call();
     const ms = ctx.deps.now() - start;
     ctx.actorMs += ms;
+    ctx.depSpans.push({ dep, ms, outcome: "ok" });
     ctx.metrics.add({ name: "dep:actor", ms, error: false, refused: false });
     logLine("info", "dependency", {
       request_id: ctx.requestId,
@@ -210,6 +215,7 @@ async function timedActor<T>(
   } catch (err) {
     const ms = ctx.deps.now() - start;
     ctx.actorMs += ms;
+    ctx.depSpans.push({ dep, ms, outcome: "error" });
     ctx.metrics.add({ name: "dep:actor", ms, error: true, refused: false });
     logLine("error", "dependency", {
       request_id: ctx.requestId,
@@ -242,6 +248,7 @@ async function flagsFor(ctx: ToolContext): Promise<FlagsRef | null> {
       throw new Error("flags unreadable within budget");
     }
     ctx.kvMs += ms;
+    ctx.depSpans.push({ dep: "kv.flags", ms, outcome: "ok" });
     ctx.metrics.add({ name: "dep:kv", ms, error: false, refused: false });
     logLine("info", "dependency", {
       request_id: ctx.requestId,
@@ -255,6 +262,7 @@ async function flagsFor(ctx: ToolContext): Promise<FlagsRef | null> {
   } catch (err) {
     const ms = ctx.flagsMs ?? ctx.deps.now() - start;
     ctx.kvMs += ms;
+    ctx.depSpans.push({ dep: "kv.flags", ms, outcome: "error" });
     ctx.metrics.add({ name: "dep:kv", ms, error: true, refused: false });
     logLine("error", "dependency", {
       request_id: ctx.requestId,

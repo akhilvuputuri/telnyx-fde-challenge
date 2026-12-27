@@ -369,6 +369,7 @@ export function toolCtx(
     metrics: opts.metrics ?? new MetricsRecorder(),
     actorMs: 0,
     kvMs: 0,
+    depSpans: [],
   };
 }
 

@@ -116,7 +116,9 @@ test("tools/call: a placeholder, empty or non-UUID conversation id gives no_conv
     );
     const result = await toolResultOf(res);
     assert.equal(result["reason"], "not_verified");
-    assert.equal(sessionCalls, 1);
+    // Spec 25: the tools/call also records one span through the same actor,
+    // so a usable UUID id is touched twice (isVerifiedForParcel + span).
+    assert.equal(sessionCalls, 2);
   } finally {
     capture.restore();
   }

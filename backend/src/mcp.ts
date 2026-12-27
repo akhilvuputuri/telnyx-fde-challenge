@@ -13,7 +13,9 @@ import type { ListToolsResult } from "@modelcontextprotocol/sdk/types.js";
 import { callTool, listTools, TOOL_COUNT } from "./tools.ts";
 import type { ToolArgs, ToolContext } from "./tools.ts";
 import type { HotlineDeps } from "./deps.ts";
+import type { TraceSpan } from "./actors/callSession.ts";
 import { MetricsRecorder, classifyToolResult } from "./metrics.ts";
+import { recordSpanCapped } from "./trace.ts";
 import { usableMetaPair, usableValue, usableConversationId } from "./meta.ts";
 import { logLine, errorMessage } from "./log.ts";
 
@@ -37,6 +39,7 @@ export function newToolContext(
     metrics,
     actorMs: 0,
     kvMs: 0,
+    depSpans: [],
   };
 }
 
@@ -56,9 +59,12 @@ export function makeMcpServer(ctx: ToolContext): Server {
       const name = request.params.name;
       const args = (request.params.arguments ?? {}) as ToolArgs;
       const start = ctx.deps.now();
+      const depBase = ctx.depSpans.length;
+      let spanOutcome: string;
       let result;
       try {
         result = await callTool(ctx, name, args);
+        spanOutcome = result.ok ? "ok" : (result.reason ?? "refused");
       } catch (err) {
         logLine("error", "tool_call", {
           request_id: ctx.requestId,
@@ -72,6 +78,7 @@ export function makeMcpServer(ctx: ToolContext): Server {
           error: errorMessage(err),
         });
         result = { ok: false, reason: "internal_error", say: GENERIC_FAILURE_SAY };
+        spanOutcome = "exception";
       }
       logLine("info", "tool_call", {
         request_id: ctx.requestId,
@@ -92,6 +99,29 @@ export function makeMcpServer(ctx: ToolContext): Server {
         error: outcome.error,
         refused: outcome.refused,
       });
+      // Spec 25: one span per tools/call, with the dependency timings the
+      // tool already measured. Recording never changes or fails the result,
+      // and adds at most 250 ms — past that the write is dropped and logged
+      // as trace_dropped.
+      if (ctx.conversationId !== null) {
+        const span: TraceSpan = {
+          at: start,
+          hop: "mcp",
+          name,
+          request_id: ctx.requestId,
+          outcome: spanOutcome,
+          reason: null,
+          duration_ms: ctx.deps.now() - start,
+          deps: ctx.depSpans.slice(depBase),
+        };
+        await recordSpanCapped(
+          ctx.deps.session(ctx.conversationId),
+          span,
+          ctx.conversationId,
+          ctx.requestId,
+          ctx.deps.now,
+        );
+      }
       // One JSON text block: a short voice-friendly `say` plus fields.
       return { content: [{ type: "text", text: JSON.stringify(result) }] };
     },
