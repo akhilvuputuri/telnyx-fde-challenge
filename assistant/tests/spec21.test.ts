@@ -15,7 +15,7 @@ import type { ScenarioOutcome } from "../chat-test.ts";
 type Message = Record<string, unknown>;
 
 const isHumanEdges = buildEdges(CARE_ASSISTANT_ID_PLACEHOLDER).filter(
-  (e) => e.condition.type === "llm" && e.condition.prompt.includes("asked to speak with a human"),
+  (e) => e.condition.type === "llm" && e.condition.prompt.includes("most recent message asks for a ticket"),
 );
 
 test("the shared isHuman condition covers ticket, complaint, callback and person", () => {
@@ -34,14 +34,17 @@ test("the shared isHuman condition covers ticket, complaint, callback and person
   }
 });
 
-test("the reschedule node says when a tool reports rescheduling unavailable and offers the care desk", () => {
+test("the reschedule node does not contradict the one-sentence hand-over rule", () => {
   const nodes = new Map(buildNodes("tool-<shared>").map((n) => [n.id, n]));
   const reschedule = nodes.get(N.reschedule)!;
   assert.equal(reschedule.type, "prompt");
   const text = reschedule.type === "prompt" ? reschedule.instructions : "";
   assert.match(text, /says rescheduling is unavailable/);
-  assert.match(text, /offer to pass the caller to the care desk/);
-  assert.ok(!/raise a ticket/i.test(text), "the main assistant cannot offer a ticket any more");
+  // Spec 29: no offer, no trailing question — the caller asks, the main
+  // assistant hands over in one sentence.
+  assert.match(text, /say so plainly and stop there/);
+  assert.doesNotMatch(text, /offer to (?:pass|raise)/i);
+  assert.match(text, /reply with only the one short sentence/);
   // The node keeps its tool guidance; no forbidding instructions were added.
   assert.match(text, /[Cc]all list_delivery_slots/);
   assert.doesNotMatch(text, /do not call|never call|without calling/i);

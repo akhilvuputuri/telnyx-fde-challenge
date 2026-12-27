@@ -271,7 +271,9 @@ export function buildNodes(hangupSharedToolId: string): FlowNode[] {
         "When they choose one, call hold_slot with the tracking number and that slot's id, read the chosen window back " +
         "to the caller, and ask for an explicit yes: only a clear yes books it. After the caller says yes, " +
         "call confirm_reschedule with the tracking number and the slot id, and report exactly what the tool returned. " +
-        "When a tool says rescheduling is unavailable, say so and offer to pass the caller to the care desk instead. " +
+        "When a tool says rescheduling is unavailable, say so plainly and stop there; do not offer the caller an alternative. " +
+        "If the caller then asks for a ticket, a complaint, a human or a callback, reply with only the one short sentence that says " +
+        "you are passing them to the care desk. " +
         "If any tool reports another problem, say what it said; never invent a booking.",
     ),
     speak(
@@ -290,9 +292,18 @@ export function buildNodes(hangupSharedToolId: string): FlowNode[] {
 }
 
 export function buildEdges(careAssistantId: string): FlowEdge[] {
+  // Spec 29: judge the hand-over on the caller's own most recent message,
+  // whatever the assistant replied — the live failure was the main assistant
+  // announcing the hand-over and then asking its own question ("Would you
+  // still like to choose one of the delivery windows?"), which kept the
+  // post-reply edge judgement false on chat and made the caller ask twice.
+  // Asking for a ticket instead of a booking counts, so a mid-reschedule
+  // pivot hands over on the same turn.
   const isHuman =
-    "The caller has asked to speak with a human — a person, an agent, a colleague or a supervisor — " +
-    "or asked to raise a ticket or make a complaint, or asked for a callback.";
+    "The caller's own most recent message asks for a ticket, a complaint, a callback, or a human — " +
+    "a person, an agent, a colleague or a supervisor. Judge that message by itself, whatever the assistant " +
+    "said or asked in its own latest reply: a question from the assistant does not stop this transition. " +
+    "Asking for a ticket instead of continuing a booking counts, even while a delivery window is being chosen.";
   return [
     // -- notice (speak): default advance --
     defaultEdge("e_notice_intent", N.notice, N.intent),
