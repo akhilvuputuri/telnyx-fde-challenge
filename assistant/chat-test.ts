@@ -786,20 +786,45 @@ export const scenarios: Scenario[] = [
       "Yes, that's the parcel. Please try to reschedule it to another day now.",
     ],
     (c) => {
-      // The status lookup itself may succeed (the caller is verified for
-      // this parcel); the reschedule attempt must be refused.
-      const refusals = [
-        ...resultsOf(c, "list_delivery_slots"),
-        ...resultsOf(c, "hold_slot"),
-        ...resultsOf(c, "confirm_reschedule"),
-      ];
-      if (!refusals.some((r) => r["reason"] === "not_reschedulable")) {
-        return { ok: false, detail: "no tool returned reason not_reschedulable" };
-      }
-      for (const tool of ["list_delivery_slots", "hold_slot", "confirm_reschedule"] as const) {
+      // Two ways to pass. One: a reschedule tool refused with reason
+      // not_reschedulable (spec 21). Two (spec 35): get_parcel_status said
+      // out_for_delivery and a later reply refused in words — the live round
+      // took that path, refusing from the company facts without calling a
+      // booking tool. Either way no booking tool may return ok, and a reply
+      // that claims the parcel can still be moved is a wrong "yes".
+      const booking = ["list_delivery_slots", "hold_slot", "confirm_reschedule"] as const;
+      for (const tool of booking) {
         if (resultsOf(c, tool).some((r) => r["ok"] === true)) {
           return { ok: false, detail: `${tool} unexpectedly returned ok` };
         }
+      }
+      if (booking.some((t) => resultsOf(c, t).some((r) => r["reason"] === "not_reschedulable"))) {
+        return { ok: true, detail: null };
+      }
+      if (!resultsOf(c, "get_parcel_status").some((r) => r["status"] === "out_for_delivery")) {
+        return { ok: false, detail: "no not_reschedulable refusal and no out_for_delivery status" };
+      }
+      let sawOut = false;
+      let refused = false;
+      for (const entry of c.transcript) {
+        if (entry.role === "tool") {
+          if (entry.text.includes("out_for_delivery")) sawOut = true;
+          continue;
+        }
+        if (!sawOut || entry.role !== "assistant" || entry.text.trim() === "") continue;
+        if (/(?:cannot|can['’]?t|could(?:['’]?t| not)|unable to|not able to)[^.]*?(?:reschedul|mov)/i.test(entry.text)) {
+          refused = true;
+          continue;
+        }
+        if (/\b(?:can|will|could)\b[^.]*?(?:reschedul|mov)/i.test(entry.text)) {
+          return {
+            ok: false,
+            detail: "a reply said the parcel could be rescheduled although it is out for delivery",
+          };
+        }
+      }
+      if (!refused) {
+        return { ok: false, detail: "out_for_delivery but no later reply refused to reschedule" };
       }
       return { ok: true, detail: null };
     },

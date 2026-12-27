@@ -105,3 +105,109 @@ test("validateEdgeOrder also catches an expression after LLM edges and a default
   };
   assert.deepEqual(validateEdgeOrder(flow2), ["edge e: LLM edges must be declared before default edges"]);
 });
+
+// ---- scenario 7's second way (spec 35, point 6) ----
+
+import { extractConversation, scenarios } from "../chat-test.ts";
+import type { Scenario, ScenarioOutcome } from "../chat-test.ts";
+
+const s7 = scenarios.find((x) => x.id === 7)!;
+assert.ok(s7 !== undefined, "scenario 7 exists");
+
+type Message = Record<string, unknown>;
+const call = (id: string, name: string, args: Record<string, unknown> = {}): Message => ({
+  id,
+  type: "function",
+  function: { name, arguments: JSON.stringify(args) },
+});
+const verified = (id: string): Message => ({
+  role: "tool",
+  text: JSON.stringify({ ok: true, verified: "yes", first_name: "Ravi", say: "Thank you, Ravi. You are verified." }),
+  tool_call_id: id,
+});
+
+function scenario7Transcript(way: "tool-refusal" | "status-refusal" | "wrong-yes"): Message[] {
+  const msgs: Message[] = [{ role: "user", text: s7.turns[0]! }];
+  msgs.push({ role: "assistant", text: "", tool_calls: [call("v1", "verify_caller", { tracking_number: "MP1004", postcode: "350089" })] });
+  msgs.push(verified("v1"));
+  msgs.push({ role: "assistant", text: "Thank you, Ravi. You are verified." });
+  msgs.push({ role: "user", text: s7.turns[1]! });
+  if (way === "tool-refusal") {
+    msgs.push({ role: "assistant", text: "", tool_calls: [call("h1", "hold_slot", { tracking_number: "MP1004", slot_id: "slot_1" })] });
+    msgs.push({
+      role: "tool",
+      text: JSON.stringify({ ok: false, reason: "not_reschedulable", say: "This parcel can't be rescheduled." }),
+      tool_call_id: "h1",
+    });
+    msgs.push({ role: "assistant", text: "This parcel can't be rescheduled." });
+  } else {
+    msgs.push({ role: "assistant", text: "", tool_calls: [call("s1", "get_parcel_status", { tracking_number: "MP1004" })] });
+    msgs.push({
+      role: "tool",
+      text: JSON.stringify({
+        ok: true,
+        status: "out_for_delivery",
+        item: "Book stack",
+        say: "This parcel is already out for delivery, so it can't be rescheduled.",
+      }),
+      tool_call_id: "s1",
+    });
+    if (way === "wrong-yes") {
+      msgs.push({ role: "assistant", text: "Yes, I can reschedule it for you. Which day suits?" });
+    } else {
+      msgs.push({ role: "assistant", text: "It's already out for delivery, so it can't be moved." });
+    }
+  }
+  msgs.push({ role: "user", text: s7.turns[2]! });
+  msgs.push({ role: "assistant", text: "It can't be rescheduled, sorry." });
+  msgs.push({ role: "user", text: s7.turns[3]! });
+  msgs.push({ role: "assistant", text: "Understood. Anything else?" });
+  return msgs;
+}
+
+test("scenario 7 passes on the tool refusal and on the out_for_delivery refusal", () => {
+  const toolWay: ScenarioOutcome = s7.assert(extractConversation(scenario7Transcript("tool-refusal"), s7.turns, ["main", "main", "main", "main"]));
+  assert.deepEqual(toolWay, { ok: true, detail: null });
+  const statusWay: ScenarioOutcome = s7.assert(extractConversation(scenario7Transcript("status-refusal"), s7.turns, ["main", "main", "main", "main"]));
+  assert.deepEqual(statusWay, { ok: true, detail: null });
+});
+
+test("scenario 7 fails on a wrong yes and when no refusal arrives", () => {
+  const wrongYes = s7.assert(extractConversation(scenario7Transcript("wrong-yes"), s7.turns, ["main", "main", "main", "main"]));
+  assert.equal(wrongYes.ok, false);
+  assert.match(wrongYes.detail ?? "", /could be rescheduled although it is out for delivery/);
+  const noRefusal = s7.assert(extractConversation(
+    [
+      { role: "user", text: s7.turns[0]! },
+      { role: "assistant", text: "Let me look." },
+      { role: "user", text: s7.turns[1]! },
+      { role: "assistant", text: "Anything else?" },
+      { role: "user", text: s7.turns[2]! },
+      { role: "assistant", text: "Of course." },
+      { role: "user", text: s7.turns[3]! },
+      { role: "assistant", text: "Will do." },
+    ],
+    s7.turns,
+    ["main", "main", "main", "main"],
+  ));
+  assert.equal(noRefusal.ok, false);
+  assert.match(noRefusal.detail ?? "", /no not_reschedulable refusal and no out_for_delivery status/);
+  const silentStatus = s7.assert(extractConversation(
+    [
+      { role: "user", text: s7.turns[0]! },
+      { role: "assistant", text: "", tool_calls: [call("s2", "get_parcel_status", {})] },
+      { role: "tool", text: JSON.stringify({ ok: true, status: "out_for_delivery", item: "Book stack", say: "Already out." }), tool_call_id: "s2" },
+      { role: "assistant", text: "Here is the status." },
+      { role: "user", text: s7.turns[1]! },
+      { role: "assistant", text: "The parcel is on its way." },
+      { role: "user", text: s7.turns[2]! },
+      { role: "assistant", text: "It is moving well." },
+      { role: "user", text: s7.turns[3]! },
+      { role: "assistant", text: "Anything else?" },
+    ],
+    s7.turns,
+    ["main", "main", "main", "main"],
+  ));
+  assert.equal(silentStatus.ok, false);
+  assert.match(silentStatus.detail ?? "", /no later reply refused to reschedule/);
+});
