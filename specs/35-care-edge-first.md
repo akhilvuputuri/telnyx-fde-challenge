@@ -34,3 +34,23 @@ spec 34 sentence in the edge prompt 90/90; "nothing else" without that sentence 
    wordings that did not hold (chat 15/16 and 16/16, then 15/16 and 13/16), why the direct replays misled, the two causes, what was measured.
    Do not claim live results for this spec; write "chat rounds: TO BE ADDED" and "voice retest: TO BE ADDED" once each in the debugging story.
 Two to four commits. Tests, validate and type check pass. Do not deploy.
+
+## After release: results and corrections
+
+Live chat rounds after release: 15/16, 16/16, 16/16. Scenarios 6, 10, 13 and 14 passed in all three. The one failure was scenario 7: the assistant
+read `out_for_delivery` from get_parcel_status and refused correctly from the company facts, without calling a booking tool, but the test only
+accepts a tool result with reason not_reschedulable.
+6. Scenario 7 also passes when get_parcel_status returned status out_for_delivery, a later reply says it cannot be rescheduled or moved, and no
+   hold_slot or confirm_reschedule result was ok. Unit tests for both ways and for a wrong "yes".
+7. Debugging story, facts to correct:
+   - "Every chat test passed": no. The chat rounds before the voice call had 3 failures in 60, one of them a late hand-over we blamed on judging.
+   - After the first spec 33 wording there was no live call, so do not say what happened on one.
+   - The spec 33 replays did offer the edges as tools; what they lacked was tool calls in the history and the full tool definitions. Wording B was
+     picked by the spec 33 replays, not by spec 34's.
+   - The call failure came from "the hand-over happens by itself" with nothing telling the model to select the edge. "Nothing else" alone is not
+     the cause: the final rule keeps it, with the instruction in the edge prompt. The same slip is in assistant/README.md.
+   - "which only calls see": on chat the separate judging call reads edge prompts; the assistant does not. Also in the config.ts and test comments.
+   - Drop the claim that main's own question kept the verdict false; the measured cause is the order.
+8. Replace "chat rounds: TO BE ADDED" with the numbers above, and "voice retest: TO BE ADDED" with "The voice retest has not been done yet."
+   Root README known limits and test descriptions: the current numbers, 47 of 48 after spec 35, and that the hand-over was tested by voice once
+   before the fix (one of two calls handed over) and not since. Update test counts by running the suites.
