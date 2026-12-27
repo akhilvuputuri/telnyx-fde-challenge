@@ -7,7 +7,7 @@
 // per instance stands in for `ctx.storage.setAlarm`; tests can fire it to
 // run the real `alarm()` handler.
 
-import type { ActorContext, AlarmInfo } from "@telnyx/edge-runtime";
+import type { ActorContext, ActorNamespace, AlarmInfo } from "@telnyx/edge-runtime";
 import { Parcel } from "../src/actors/parcel.ts";
 import type { ParcelState } from "../src/actors/parcel.ts";
 import { PARCEL_STATE_KEY } from "../src/actors/parcel.ts";
@@ -20,6 +20,10 @@ import { PROFILE_STATE_KEY } from "../src/actors/callerProfile.ts";
 import { CallSession } from "../src/actors/callSession.ts";
 import { TRACE_KEY, SESSION_STATE_KEY } from "../src/actors/callSession.ts";
 import type { TraceSpan, SessionState } from "../src/actors/callSession.ts";
+import { CaseWriter } from "../src/actors/caseWriter.ts";
+import { CASE_WRITER_STATE_KEY } from "../src/actors/caseWriter.ts";
+import type { CaseWriterState } from "../src/actors/caseWriter.ts";
+import type { PendingCaseFile } from "../src/casefiles.ts";
 import { Metrics } from "../src/actors/metrics.ts";
 import type { MetricsState, MetricsReport } from "../src/actors/metrics.ts";
 import { METRICS_STATE_KEY } from "../src/actors/metrics.ts";
@@ -65,6 +69,7 @@ interface FakeStorageHost {
   map: Map<string, unknown>;
   alarmAt: number | null;
   failNextSetAlarms: number;
+  failNextPuts: number;
 }
 
 class FakeStorage {
@@ -79,6 +84,10 @@ class FakeStorage {
   }
 
   async put(key: string, value: unknown): Promise<void> {
+    if (this.host.failNextPuts > 0) {
+      this.host.failNextPuts -= 1;
+      throw new Error("simulated storage put failure");
+    }
     this.host.map.set(key, value);
   }
 
@@ -156,6 +165,16 @@ export interface FakeDeps extends HotlineDeps {
   caseFilePuts(): { key: string; body: string }[]; // each put, in order
   failCaseFilePuts(n: number): void; // make the next n puts reject
   failSessionSetAlarms(conversationId: string, n: number): void; // make the session's next n setAlarm calls reject
+  failSessionStatePuts(conversationId: string, n: number): void; // make the session's next n storage.put calls reject
+  // Spec 31 (CaseWriter): the ticket's writer actor, reached by CallSession
+  // through its CASE_WRITER binding — here the same instance the fakes hold.
+  caseWriter(ticketId: string): CaseWriter;
+  writerAlarmAt(ticketId: string): number | null;
+  deliverWriterAlarm(ticketId: string): Promise<void>;
+  writerState(ticketId: string): CaseWriterState | null;
+  putWriterState(ticketId: string, state: CaseWriterState): Promise<void>;
+  failWriterEnqueues(ticketId: string, n: number): void; // make the writer's next n enqueue stubs reject (RPC failure)
+  failWriterSetAlarms(ticketId: string, n: number): void; // make the writer's next n setAlarm calls reject
 }
 
 interface SlotEntry {
@@ -234,7 +253,7 @@ export function makeFakeDeps(opts: FakeDepsOptions = {}): FakeDeps {
     const key = `${kind}:${name}`;
     let host = hosts.get(key);
     if (host === undefined) {
-      host = { map: new Map(), alarmAt: null, failNextSetAlarms: 0 };
+      host = { map: new Map(), alarmAt: null, failNextSetAlarms: 0, failNextPuts: 0 };
       hosts.set(key, host);
     }
     return host;
@@ -253,7 +272,15 @@ export function makeFakeDeps(opts: FakeDepsOptions = {}): FakeDeps {
   const parcels = new Map<string, { host: FakeStorageHost; actor: Parcel }>();
   const slots = new Map<string, SlotEntry>();
   const profiles = new Map<string, { host: FakeStorageHost; actor: CallerProfile }>();
-  const sessions = new Map<string, { host: FakeStorageHost; actor: CallSession }>();
+  const sessions = new Map<
+    string,
+    { host: FakeStorageHost; actor: CallSession; mutex: Mutex }
+  >();
+  const writers = new Map<
+    string,
+    { host: FakeStorageHost; actor: CaseWriter; mutex: Mutex }
+  >();
+  const writerKnobs = new Map<string, { failEnqueues: number }>();
   const calls: MetricSample[][] = [];
   const caseBucket = new FakeCaseBucket();
 
@@ -280,6 +307,100 @@ export function makeFakeDeps(opts: FakeDepsOptions = {}): FakeDeps {
     now,
     background: opts.backgroundFlags ?? false,
   });
+
+  // The ticket's CaseWriter instances and the conversation's CallSession
+  // instances reach each other through namespace stubs on `env`, exactly as
+  // the platform hands the function its actor bindings: each stub dispatches
+  // one method at a time per instance (the Mutex) and is shared with the
+  // direct accessors below, so every caller sees one state.
+  const writerKnobsFor = (ticketId: string): { failEnqueues: number } => {
+    let knob = writerKnobs.get(ticketId);
+    if (knob === undefined) {
+      knob = { failEnqueues: 0 };
+      writerKnobs.set(ticketId, knob);
+    }
+    return knob;
+  };
+
+  const writerEntryFor = (
+    ticketId: string,
+  ): { host: FakeStorageHost; actor: CaseWriter; mutex: Mutex } => {
+    let entry = writers.get(ticketId);
+    if (entry === undefined) {
+      const host = hostFor("writer", ticketId);
+      entry = {
+        host,
+        mutex: mutexFor(`writer:${ticketId}`),
+        // The real actor over a fake env whose CASE_FILES binding is the
+        // in-memory bucket and whose CALL_SESSION binding resolves the
+        // conversation's CallSession, exactly as the platform passes them.
+        actor: new CaseWriter(makeCtx(host, ticketId).ctx, {
+          CASE_FILES: caseBucket,
+          CALL_SESSION: sessionNamespace,
+        } as unknown as Env),
+      };
+      writers.set(ticketId, entry);
+    }
+    return entry;
+  };
+
+  const writerClientFor = (ticketId: string) => {
+    const knob = writerKnobsFor(ticketId);
+    return {
+      enqueue: (pending: PendingCaseFile) => {
+        if (knob.failEnqueues > 0) {
+          knob.failEnqueues -= 1;
+          return Promise.reject(new Error("simulated CASE_WRITER.enqueue failure"));
+        }
+        const { actor, mutex } = writerEntryFor(ticketId);
+        return mutex.run(() => actor.enqueue(pending));
+      },
+    };
+  };
+
+  const writerNamespace = {
+    idFromName: (name: string) => writerClientFor(name),
+  } as unknown as ActorNamespace<CaseWriter>;
+
+  const sessionEntryFor = (
+    conversationId: string,
+  ): { host: FakeStorageHost; actor: CallSession; mutex: Mutex } => {
+    let entry = sessions.get(conversationId);
+    if (entry === undefined) {
+      const host = hostFor("session", conversationId);
+      entry = {
+        host,
+        mutex: mutexFor(`session:${conversationId}`),
+        // The real actor over a fake env whose CASE_FILES binding is the
+        // in-memory bucket and whose CASE_WRITER binding resolves the
+        // ticket's CaseWriter, exactly as the platform passes the bindings.
+        actor: new CallSession(makeCtx(host, conversationId).ctx, {
+          CASE_FILES: caseBucket,
+          CASE_WRITER: writerNamespace,
+        } as unknown as Env),
+      };
+      sessions.set(conversationId, entry);
+    }
+    return entry;
+  };
+
+  const sessionClientFor = (conversationId: string): SessionClient => {
+    const { actor, mutex } = sessionEntryFor(conversationId);
+    return {
+      recordVerifiedParcel: (tracking: string, t: number) =>
+        mutex.run(() => actor.recordVerifiedParcel(tracking, t)),
+      isVerifiedForParcel: (tracking: string) =>
+        mutex.run(() => actor.isVerifiedForParcel(tracking)),
+      ensureTicket: (t: number, caseFile: { reason: string; summary: string; trace_url: string }) =>
+        mutex.run(() => actor.ensureTicket(t, caseFile)),
+      recordSpan: (span: TraceSpan) => mutex.run(() => actor.recordSpan(span)),
+      trace: () => mutex.run(() => actor.trace()),
+    };
+  };
+
+  const sessionNamespace = {
+    idFromName: (name: string) => sessionClientFor(name),
+  } as unknown as ActorNamespace<CallSession>;
 
   return {
     now,
@@ -342,33 +463,7 @@ export function makeFakeDeps(opts: FakeDepsOptions = {}): FakeDeps {
       };
     },
 
-    session: (conversationId: string): SessionClient => {
-      let entry = sessions.get(conversationId);
-      if (entry === undefined) {
-        const host = hostFor("session", conversationId);
-        entry = {
-          host,
-          // The real actor over a fake env whose CASE_FILES binding is the
-          // in-memory bucket, exactly as the platform passes the bucket.
-          actor: new CallSession(makeCtx(host, conversationId).ctx, {
-            CASE_FILES: caseBucket,
-          } as unknown as Env),
-        };
-        sessions.set(conversationId, entry);
-      }
-      const { actor } = entry;
-      const mutex = mutexFor(`session:${conversationId}`);
-      return {
-        recordVerifiedParcel: (tracking: string, t: number) =>
-          mutex.run(() => actor.recordVerifiedParcel(tracking, t)),
-        isVerifiedForParcel: (tracking: string) =>
-          mutex.run(() => actor.isVerifiedForParcel(tracking)),
-        ensureTicket: (t: number, caseFile: { reason: string; summary: string; trace_url: string }) =>
-          mutex.run(() => actor.ensureTicket(t, caseFile)),
-        recordSpan: (span: TraceSpan) => mutex.run(() => actor.recordSpan(span)),
-        trace: () => mutex.run(() => actor.trace()),
-      };
-    },
+    session: (conversationId: string): SessionClient => sessionClientFor(conversationId),
 
     // The single "global" Metrics instance, exactly as in production.
     metrics: (() => {
@@ -470,6 +565,49 @@ export function makeFakeDeps(opts: FakeDepsOptions = {}): FakeDeps {
 
     failSessionSetAlarms: (conversationId: string, n: number): void => {
       hostFor("session", conversationId).failNextSetAlarms = n;
+    },
+
+    failSessionStatePuts: (conversationId: string, n: number): void => {
+      hostFor("session", conversationId).failNextPuts = n;
+    },
+
+    // Spec 31 (CaseWriter): the ticket's writer actor, reached by CallSession
+    // through its CASE_WRITER binding — here the same instance the fakes hold.
+    caseWriter: (ticketId: string): CaseWriter => writerEntryFor(ticketId).actor,
+
+    writerAlarmAt: (ticketId: string): number | null => {
+      const entry = writers.get(ticketId);
+      return entry === undefined ? null : entry.host.alarmAt;
+    },
+
+    deliverWriterAlarm: async (ticketId: string): Promise<void> => {
+      const entry = writers.get(ticketId);
+      if (entry === undefined) return;
+      const info: AlarmInfo = { retryCount: 0, isRetry: false };
+      // Delivered without the writer mutex, so a test can run other work
+      // while the alarm handler is parked inside a dependency wait (the
+      // parked bucket put of spec 31).
+      await entry.actor.alarm(info);
+    },
+
+    writerState: (ticketId: string): CaseWriterState | null => {
+      const entry = writers.get(ticketId);
+      if (entry === undefined) return null;
+      return (entry.host.map.get(CASE_WRITER_STATE_KEY) as CaseWriterState | undefined) ?? null;
+    },
+
+    putWriterState: async (ticketId: string, state: CaseWriterState): Promise<void> => {
+      const entry = writers.get(ticketId);
+      if (entry === undefined) return;
+      await entry.host.map.set(CASE_WRITER_STATE_KEY, state);
+    },
+
+    failWriterEnqueues: (ticketId: string, n: number): void => {
+      writerKnobsFor(ticketId).failEnqueues = n;
+    },
+
+    failWriterSetAlarms: (ticketId: string, n: number): void => {
+      hostFor("writer", ticketId).failNextSetAlarms = n;
     },
   };
 }

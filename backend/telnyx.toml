@@ -18,6 +18,13 @@ type = "CallerProfile"
 binding = "CALL_SESSION"
 type = "CallSession"
 
+# Spec 31: the slow object-storage put for a case file runs in this actor (one
+# instance per ticket id), not in the conversation's CallSession, so the call's
+# own actor is never held up by the bucket.
+[[actors]]
+binding = "CASE_WRITER"
+type = "CaseWriter"
+
 [[actors]]
 binding = "METRICS"
 type = "Metrics"
@@ -32,8 +39,8 @@ type = "Metrics"
 id = "20a416ab-e1d2-4f51-be7f-30c228c55363"
 
 # Case files (spec 26): one JSON object per escalation ticket, written once
-# by the CallSession alarm, read by GET /cases/<ticket_id>. The bucket is
-# private; anonymous access returns 403.
+# by the ticket's CaseWriter actor, read by GET /cases/<ticket_id>. The bucket
+# is private; anonymous access returns 403.
 [storage.cloudstorage.CASE_FILES]
 bucket_name = "merlion-parcel-casefiles-a8fbb8bc"
 region = "ap-southeast-1"

@@ -1,5 +1,5 @@
 // Routing only. The umbrella manifest (telnyx.toml) points here; this module
-// exports the five StatefulActor classes the [[actors]] bindings name, plus
+// exports the six StatefulActor classes the [[actors]] bindings name, plus
 // the fetch handler.
 //
 //  GET  /health            200, no dependencies
@@ -15,6 +15,7 @@ export { Parcel } from "./actors/parcel.ts";
 export { DeliverySlot } from "./actors/deliverySlot.ts";
 export { CallerProfile } from "./actors/callerProfile.ts";
 export { CallSession } from "./actors/callSession.ts";
+export { CaseWriter } from "./actors/caseWriter.ts";
 export { Metrics } from "./actors/metrics.ts";
 
 import { randomUUID } from "node:crypto";
