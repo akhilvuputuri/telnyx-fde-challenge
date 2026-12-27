@@ -181,6 +181,25 @@ test in the suite:
   only when `getAlarm()` returns a time no more than 60 s in the past; otherwise it
   re-arms and logs `rearmed_lost_alarm`.
 
+**The assistants' model list differs from Inference's (422 on save).** Spec 27
+named `zai-org/GLM-5.3` for the care desk; saving that assistant to the live API
+answered `422` — the model is on Telnyx Inference (GLM-5.3-Flash, the model that
+wrote this repo, is even on the assistants' list) but not in the assistants'
+model list. The care assistant runs `zai-org/GLM-5.2`
+([`assistant/config.ts`](../assistant/config.ts)).
+
+**The hand-over that asked its own question (14/15, then 30/30).** The live run
+after spec 27 failed scenario 10 — 14 of 15 passed. The caller asked for a ticket
+mid-booking and the main assistant replied "I'll pass you to the care desk ...
+Would you still like to choose one of the delivery windows?" — it announced the
+hand-over and then asked its own question. On chat an LLM edge is judged after
+the reply, so the trailing question kept the conversation on the main assistant,
+and the caller had to ask twice. Spec 29 made the promise rule exact — one short
+sentence, no question, no offer — and made `isHuman` judge the caller's own
+message by itself; the chat tests now assert care is on record right after the
+asking turn and that the reply on that turn carries no question mark. The next
+two live rounds passed 30 of 30.
+
 ## The switch that did not stop the offer, and the early goodbye
 
 Both were found on 27 December 2026 by running live conversations, not by unit tests.
@@ -219,3 +238,62 @@ shows `n_intent -> n_service` by the new expression edge in both calls, and `n_s
 second. A web visitor is no longer linked to a profile. After the change, `list_delivery_slots` took 24 to 181 ms
 in the chat runs — against 3.3 s on the first voice call; caches differ, so that is not a like-for-like comparison.
 The assistant began answering 1.0 to 4.1 s after the caller stopped. Five voice calls in total (specs/23).
+
+## The upload that held up the caller
+
+**Specs 26, 30 and 31.** A ticket is only an id until its case file lands in object storage, and the first
+version wrote that file inside the caller's own actor.
+
+### Symptom
+
+Four live tickets on 27 December 2026, each timed from a browser in Singapore: the tool call
+after `create_escalation_ticket` took 3,379, 1,751, 1,743 and 1,741 ms — when an ordinary tool call on this
+backend runs in tens of milliseconds. Every unit test passed the whole time; the delay existed only in the
+live actor's serialised dispatch, which no fake reproduces.
+
+### What the trace showed
+
+The spans those conversations had recorded named the culprit: the `storage` hop of the case-file put itself
+took 3,445, 1,933, 1,924 and 1,919 ms. The caller was not waiting on the assistant or on the tool — the tool
+was queued behind one object-storage upload.
+
+### Cause
+
+An actor runs one method at a time — an alarm included. The alarm that wrote the case file belonged to the
+conversation's own `CallSession` actor, so while the bucket put ran, everything the caller did next on that
+conversation queued behind it, and the next tool call's own span write waited its full 250 ms cap before
+being dropped. Nothing was wrong with storage; the work was in the wrong actor. Before the change
+`create_escalation_ticket` itself took 77 ms on the server — the delay landed on the call after it.
+
+### The fix not taken
+
+A shorter timeout on the put. Not taken because it would only hide the symptom: cutting the upload short does
+not make the file arrive — it either retries late anyway or loses the file, while the caller still waits in
+smaller slices. The cause is where the work runs, not how long one put takes.
+
+### Fix
+
+Spec 31 split the write path in two actors. `CallSession` (one per conversation) keeps the outbox: the
+ticket and the pending case file go into one storage write, then an alarm is set for now, and that alarm only
+hands the entry to `CaseWriter.enqueue` and clears it when that is acknowledged. `CaseWriter` (one instance
+per ticket id) arms its own alarm at enqueue time; the alarm does the put with backoff — 5 s, 30 s, 2 min,
+then every 10 min, at most 24 h from creation, then logged as given up — so the caller never waits for object
+storage and a storage outage never fails a ticket: the worst it can do is make the file late. The writer
+reports one span per attempt back through `CallSession.recordSpan`, started but never awaited: awaiting it
+would let the writer's alarm queue behind the conversation's actor again.
+
+The review of the split found two more bugs before release, each fixed with a failing test first:
+
+- *A lost acknowledgement.* `enqueue` resolved even when its own `setAlarm` failed; the session cleared its
+  outbox, and the entry sat in the writer with nothing to deliver it — nothing ever retried. The writer now
+  acknowledges only once it holds the entry AND its alarm is armed; a failed arm reaches the session, which
+  keeps the entry and retries with the same backoff.
+- *A two-actor deadlock.* On a redelivered hand-off the writer awaited its span write into the session —
+  which was itself waiting for the writer's `enqueue` — a cycle only the 30-second method timeout would
+  break. The span write is started, its rejection handled, and the alarm moves on; losing a span is allowed
+  and never causes a second write.
+
+### After
+
+Four more tickets, same measurement: the next tool call took 579, 385, 413 and 467 ms — while the puts were
+still slow, 3,151, 1,959, 1,950 and 1,939 ms. Storage did not get faster; the caller stopped waiting on it.
