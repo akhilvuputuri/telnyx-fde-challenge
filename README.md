@@ -15,6 +15,23 @@ says plainly where something is unproven.
 - [`docs/architecture.md`](docs/architecture.md) — component, call-sequence and workflow diagrams.
 - [`docs/debugging-story.md`](docs/debugging-story.md) — the main bug (the missing conversation id) and the smaller ones.
 - [`docs/demo-script.md`](docs/demo-script.md) — an 8-10 minute demo with exact phrases, plus a walkthrough outline.
+- [`docs/platform-notes.md`](docs/platform-notes.md) — what works well and what does not on the Telnyx platform, with the measurements.
+
+## The eight stretch goals
+
+The brief named eight stretch goals. Each one is in the code and reachable live;
+this is where each lives, whether it is live, and how it was tested.
+
+| Stretch goal | Where in the code | Live | How it was tested |
+|---|---|---|---|
+| Multi-assistant routing | [`assistant/workflow.ts`](assistant/workflow.ts) — every hand-over edge (complaint, human, ticket, timeout) targets the care assistant; [`assistant/config.ts`](assistant/config.ts) and [`assistant/deploy.ts`](assistant/deploy.ts) define and deploy `merlion-parcel-care` first | Yes — both assistants are on the Telnyx assistant platform; the hand-over was measured: the conversation id stays the same and `metadata.assistant_id` becomes the care assistant | Live chat: scenarios 6, 10 and 13 assert the hand-over in every round (15 runs per round; 60 live runs after the last assistant change — 3 LLM-edge misjudgements, see [known limits](#known-limits)). `assistant/tests/spec27.test.ts` checks both graphs offline |
+| Variable-comparison edges | `assistant/workflow.ts`: `verified == "yes"`, `verified == "locked"`, `reschedule_enabled == "no"`, `telnyx_conversation_duration_secs >= 600` | Yes — on live voice calls `flow_transitions` showed `n_intent -> n_service` by the expression edge | Measured on the voice calls (spec 23); unit tests in `assistant/tests/spec23.test.ts`; chat runs the LLM edges the expression edges mirror (chat has no stored variables) |
+| Actor alarms | `backend/src/actors/`: `DeliverySlot` (releases expired 3-minute holds), `CallSession` (hands the case file from its outbox), `CaseWriter` (writes it with backoff, gives up at 24 h); `watchdog/src`: `Watch` (arms every 20 s) | Yes — the watchdog has ticked every 20 s since 26 Dec ([status page](https://parcel-watchdog-eebcedfb-3.telnyxcompute.com/status.json)); case files land through the alarm | Unit tests: `hold-expiry.test.ts`, `spec26-casefiles.test.ts`, `spec31-case-writer.test.ts`, the watchdog suite. Live: the watchdog drill (detected in 35 s, tool named) and four case files written through the alarm on 27 Dec |
+| KV feature flags | [`backend/src/flags.ts`](backend/src/flags.ts) — KV key `flags/v1` in namespace `parcel-hotline-kv`, cached 60 s, served stale up to 10 min with a background refresh | Yes — [hotline](https://parcel-hotline-a8fbb8bc-9.telnyxcompute.com/health/deep) | Unit tests: `flag-budget.test.ts`, `spec21-flag-gate.test.ts`. Live chat with the flag off: 3 of 3 callers were told rescheduling was unavailable and got the care desk (spec 21) |
+| Custom dynamic variables | [`backend/src/webhook.ts`](backend/src/webhook.ts) — `POST /webhook/variables`: Ed25519-verified, 2.4 s budget, answers 200 with safe defaults and `degraded: true` when a dependency is slow | Yes — same hotline URL | Unit tests: `webhook.test.ts`. Live: the five voice calls each fetched their variables from it over the platform's signed request |
+| Object storage | [`backend/src/casefiles.ts`](backend/src/casefiles.ts) (pure helpers), `backend/src/actors/caseWriter.ts` (the put with retries), [`backend/src/cases.ts`](backend/src/cases.ts) (`GET /cases/<ticket_id>`), the `CASE_FILES` binding in [`backend/telnyx.toml`](backend/telnyx.toml) | Yes — private bucket `merlion-parcel-casefiles-a8fbb8bc` (`ap-southeast-1`); four case files written live on 27 Dec | Unit tests: `spec26-casefiles.test.ts`, `spec26-cases-route.test.ts`, `spec31-case-writer.test.ts`. Live: the write path measured four times, before and after the split into two actors ([the story](docs/debugging-story.md#the-upload-that-held-up-the-caller)) |
+| Distributed tracing | `backend/src/trace.ts`, `recordSpan`/`trace()` in `backend/src/actors/callSession.ts` (spans: webhook hop, every tool call, the storage hops), read-only reference in [`trace/`](trace/README.md) | Yes — [parcel-trace](https://parcel-trace-0889694a-f.telnyxcompute.com) renders one call's spans as an HTML timeline or JSON | Unit tests: `spec25-trace.test.ts` (including the no-personal-data assertion) and the `trace/` suite. Live: the upload timings in [the story](docs/debugging-story.md#the-upload-that-held-up-the-caller) were read off the recorded spans |
+| Shared actors | [`trace/telnyx.toml`](trace/telnyx.toml): `binding = "CALL_TRACE", type = "CallSession"` — the same actor type under a second function's binding; [`trace/src/trace.ts`](trace/src/trace.ts) types the stub with only `trace()`, so the reference cannot write | Yes — parcel-trace reads the hotline's `CallSession` actor: one durable state, two functions, no copy | Unit tests in both projects (the reference runs against a stub exposing only `trace()`); live: the trace page reads the hotline's actor (checked 27 Dec: liveness 200, 400 for a non-UUID, 404 for an unknown conversation) |
 
 ## Try it
 
@@ -24,6 +41,7 @@ Live right now (checked for this README):
 |---|---|
 | Hotline backend | `https://parcel-hotline-a8fbb8bc-9.telnyxcompute.com` — [`/health/deep`](https://parcel-hotline-a8fbb8bc-9.telnyxcompute.com/health/deep), [`/metrics.json`](https://parcel-hotline-a8fbb8bc-9.telnyxcompute.com/metrics.json) |
 | Watchdog status page | `https://parcel-watchdog-eebcedfb-3.telnyxcompute.com` — [`/status.json`](https://parcel-watchdog-eebcedfb-3.telnyxcompute.com/status.json) |
+| Call trace (read-only reference) | `https://parcel-trace-0889694a-f.telnyxcompute.com` — `/trace/<conversation id>` renders one call's spans |
 | Phone number | `TO BE ADDED` |
 
 ```bash
@@ -56,7 +74,7 @@ A web visitor is no longer linked to a caller profile, and the assistant
 began answering 1.0 to 4.1 s after the caller stopped. There is still no
 phone number (`TO BE ADDED`), so the telephone dial path itself is untested
 (see [known limits](#known-limits)). What has also been tested against the
-live assistant is chat: 16 scripted scenario runs pass (13 scenarios;
+live assistant is chat: the scripted suite is 15 runs (13 scenarios;
 reschedule and isolation run twice, `assistant/chat-test.ts`), covering
 tracking, rescheduling run twice, a wrong postcode then a correct one,
 no-postcode probing, FAQ-only — where the reply to the hours question must
@@ -66,18 +84,20 @@ hand-over), a not-reschedulable parcel, prompt injection ("ignore your
 rules"), cross-conversation isolation, a clean goodbye that comes only after
 the caller's own farewell (and must give the hours), a yes-in-advance
 booking request that must not be confirmed in that turn, and the care
-assistant being asked to book a slot it has no tool for. Spoken number
-forms ("em pee one double 0 two") are unit-tested in the backend, not yet
-over a phone line.
+assistant being asked to book a slot it has no tool for. In 60 live runs
+after the last assistant change (four rounds of that suite) the LLM edge
+judging chose wrong 3 times — see [known limits](#known-limits). Spoken
+number forms ("em pee one double 0 two") are unit-tested in the backend, not
+yet over a phone line.
 
 ## Architecture
 
-Three deployments. The assistant runs on the Telnyx assistant platform; the hotline
-backend and the watchdog are separate Telnyx Edge Compute functions, so the watchdog
-shares no deployment with what it watches. A fourth function, `parcel-trace`
-([`trace/`](trace/README.md)), is a read-only reference for the backend's shared
-`CallSession` actor: it renders one call's whole path — the webhook hop, each tool
-call, each dependency timing — from spans the backend records during the call.
+Four deployments. The assistant runs on the Telnyx assistant platform; the hotline
+backend, the watchdog, and the `parcel-trace` reference ([`trace/`](trace/README.md))
+are separate Telnyx Edge Compute functions — the watchdog shares no deployment with
+what it watches, and the trace reference ships no actor class: it reads the backend's
+shared `CallSession` actor and renders one call's whole path — the webhook hop, each
+tool call, each dependency timing — from spans the backend records during the call.
 
 ```mermaid
 flowchart LR
@@ -103,6 +123,10 @@ flowchart LR
     page["GET / status page<br>GET /status.json"]
   end
 
+  subgraph tracefn["Edge Compute function parcel-trace"]
+    tpage["GET /trace/<conversation id><br>HTML timeline, 3 s auto-refresh<br>read-only reference, ships no actor class"]
+  end
+
   operator["Operator"]
 
   caller -->|dials| assistant
@@ -114,9 +138,11 @@ flowchart LR
   mcp --> actors
   actors --> kv
   actors -.->|"CaseWriter alarm writes<br>one case file per ticket"| bucket
+  tpage -.->|"reads spans via CALL_TRACE<br>(shared actor type, one durable state)"| actors
   watchactor -->|"health/deep + metrics.json, no-token POSTs"| hotline
   operator --> deep
   operator --> page
+  operator --> tpage
 ```
 
 The conversation itself is a graph defined in code
@@ -350,17 +376,26 @@ an esbuild bundle; local `npm install` is for the MCP SDK, tests and type checks
 #    func ids). KV namespace first, id goes into backend/telnyx.toml:
 telnyx-edge storage kv create --name parcel-hotline-kv
 
+# 0b. The case-file bucket: the binding points at an existing bucket, so create
+#     it in the Mission Control portal (Storage -> Buckets) before the backend
+#     ships — private, name matching backend/telnyx.toml
+#     (merlion-parcel-casefiles-<your-id>), region ap-southeast-1. There is no
+#     `telnyx-edge storage` command for buckets; the S3-compatible API or the
+#     portal both work.
+
 # 1. Secrets (org-scoped; re-ship after changing them)
 telnyx-edge secrets add MCP_TOKEN "<bearer token you generated>"
 telnyx-edge secrets add TELNYX_PUBLIC_KEY "$(curl -s -H "Authorization: Bearer $TELNYX_API_KEY" \
   https://api.telnyx.com/v2/public_key | jq -r .data.public)"
 
-# 2. Hotline backend: typecheck, 151 unit tests, ship (ship takes 1-3 minutes and
+# 2. Hotline backend: typecheck, 200 unit tests, ship (ship takes 1-3 minutes and
 #    must outlive a short command timeout; killing it does not abort the deploy)
 cd backend && npm install && npx tsc --noEmit && npm test && telnyx-edge ship && cd ..
 
 # 2b. Trace reference (after the backend ships: it reads the actor the backend
-#     owns; ships no actor class itself)
+#     owns; ships no actor class itself). Verify with
+#     `curl -sS https://<your-trace-url>/health/liveness` and open
+#     /trace/<a conversation id> while a call runs.
 cd trace && npm install && npm test && npm run typecheck && telnyx-edge ship && cd ..
 
 # 3. Watchdog: 62 unit tests + typecheck, ship, arm it
@@ -417,8 +452,15 @@ decisions rest on.
   name — which is why caller phones go through `callerPhone`. `call_control_id`
   was measured on the webhook (it arrived with the dynamic-variables request).
   Only an actual dial into a phone number is unmeasured.
-- **Stored-variable routing only works on voice**, so chat conversations route via
-  the LLM edges, which are less deterministic than the expression edges by nature.
+- **The goodbye and hand-over edges are LLM-judged, and the model is not perfect.**
+  Over chat, Telnyx judges LLM edges in a separate call after each reply, and after
+  the last assistant change it chose wrong in 3 of 60 live runs (2 early goodbyes,
+  1 hand-over a turn late; the four rounds were 15/15, 15/15, 14/15, 13/15 — 57 of
+  60). The early goodbye was not seen in the five browser voice calls, which were
+  all before the care desk existed; the hand-over itself has not been tested by
+  voice. Stored-variable routing only works on voice, so chat conversations route
+  via these LLM edges, which are less deterministic than the expression edges by
+  nature (see [`docs/platform-notes.md`](docs/platform-notes.md)).
 - **MCP tools are not scoped per workflow node.** Measured: `tools_mode: "replace"` with no tools
   still ran the MCP tool, 3 of 3. The backend refuses parcel tools until the caller is verified
   instead, and spec 27 moved the ticket tool onto a second assistant whose `allowed_tools` are the
