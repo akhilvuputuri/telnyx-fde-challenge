@@ -24,6 +24,7 @@
 import { pathToFileURL } from "node:url";
 import {
   ASSISTANT_NAME,
+  CARE_ASSISTANT_ID_PLACEHOLDER,
   HANGUP_TOOL_NAME,
   MCP_SECRET_IDENTIFIER,
   MCP_SERVER_NAME,
@@ -305,7 +306,7 @@ async function upsertAssistant(
 ): Promise<{ id: string; action: "created" | "updated" }> {
   const rows = await listAll(ctx, "ai/assistants");
   const found = findOne(rows, "name", ASSISTANT_NAME, "assistant");
-  const payload = assistantPayload(hangupId, mcpId);
+  const payload = assistantPayload(hangupId, mcpId, CARE_ASSISTANT_ID_PLACEHOLDER);
   if (found !== null) {
     const id = rowId("assistant", found);
     const out = await telnyx(ctx, "POST", `ai/assistants/${id}`, payload);
@@ -389,7 +390,7 @@ async function main(): Promise<void> {
   //    included: the placeholder tool id does not affect any rule. The
   //    extra_meta keys are also checked here: the live API rejects reserved
   //    names with a 400, so a deploy must never try to ship one.
-  const flow = buildConversationFlow(HANGUP_TOOL_ID);
+  const flow = buildConversationFlow(HANGUP_TOOL_ID, CARE_ASSISTANT_ID_PLACEHOLDER);
   const problems = [
     ...validateConversationFlow(flow),
     ...validateExtraMetaKeys(mcpServerPayload().extra_meta),
@@ -414,7 +415,10 @@ async function main(): Promise<void> {
           },
           mcp_server: { id: MCP_SERVER_ID, ...mcpServerPayload() },
           hangup_tool: { id: HANGUP_TOOL_ID, ...hangupToolPayload() },
-          assistant: { id: ASSISTANT_ID, ...assistantPayload(HANGUP_TOOL_ID, MCP_SERVER_ID) },
+          assistant: {
+            id: ASSISTANT_ID,
+            ...assistantPayload(HANGUP_TOOL_ID, MCP_SERVER_ID, CARE_ASSISTANT_ID_PLACEHOLDER),
+          },
         },
         null,
         2,

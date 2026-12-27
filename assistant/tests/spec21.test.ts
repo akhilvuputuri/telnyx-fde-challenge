@@ -7,19 +7,25 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
+import { CARE_ASSISTANT_ID_PLACEHOLDER } from "../config.ts";
 import { buildEdges, buildNodes, N } from "../workflow.ts";
 import { scenarios, extractConversation } from "../chat-test.ts";
 import type { ScenarioOutcome } from "../chat-test.ts";
 
 type Message = Record<string, unknown>;
 
-const isHumanEdges = buildEdges().filter(
+const isHumanEdges = buildEdges(CARE_ASSISTANT_ID_PLACEHOLDER).filter(
   (e) => e.condition.type === "llm" && e.condition.prompt.includes("asked to speak with a human"),
 );
 
 test("the shared isHuman condition covers ticket, complaint, callback and person", () => {
   assert.ok(isHumanEdges.length >= 6, "every prompt node routes its human edge with isHuman");
   for (const e of isHumanEdges) {
+    assert.equal(e.target.type, "assistant", "every human edge hands over to the care assistant");
+    if (e.target.type === "assistant") {
+      assert.equal(e.target.voice_mode, "distinct");
+      assert.ok(e.target.assistant_id.trim() !== "");
+    }
     const prompt = e.condition.type === "llm" ? e.condition.prompt : "";
     assert.match(prompt, /person/i);
     assert.match(prompt, /ticket/i);
@@ -28,13 +34,14 @@ test("the shared isHuman condition covers ticket, complaint, callback and person
   }
 });
 
-test("the reschedule node says when a tool reports rescheduling unavailable and offers a ticket", () => {
+test("the reschedule node says when a tool reports rescheduling unavailable and offers the care desk", () => {
   const nodes = new Map(buildNodes("tool-<shared>").map((n) => [n.id, n]));
   const reschedule = nodes.get(N.reschedule)!;
   assert.equal(reschedule.type, "prompt");
   const text = reschedule.type === "prompt" ? reschedule.instructions : "";
   assert.match(text, /says rescheduling is unavailable/);
-  assert.match(text, /offer to raise a ticket/);
+  assert.match(text, /offer to pass the caller to the care desk/);
+  assert.ok(!/raise a ticket/i.test(text), "the main assistant cannot offer a ticket any more");
   // The node keeps its tool guidance; no forbidding instructions were added.
   assert.match(text, /[Cc]all list_delivery_slots/);
   assert.doesNotMatch(text, /do not call|never call|without calling/i);

@@ -14,16 +14,30 @@ import {
   ASSISTANT_NAME,
   BASE_INSTRUCTIONS,
   CARE_ALLOWED_TOOLS,
+  CARE_ASSISTANT_ID_PLACEHOLDER,
   CARE_ASSISTANT_NAME,
   CARE_INSTRUCTIONS,
   CARE_MODEL,
   CARE_VOICE,
+  assistantPayload,
   careAssistantPayload,
-  HONESTY_RULES,
+  HONESTY_RULES_CARE,
+  HONESTY_RULES_MAIN,
   MAIN_ALLOWED_TOOLS,
   SPEAKING_RULES,
 } from "../config.ts";
-import { GOODBYE_TEXT, N, buildCareFlow, buildCareNodes, CARE_NODES, buildNodes } from "../workflow.ts";
+import {
+  ESCALATE_AFTER_SECS,
+  GOODBYE_TEXT,
+  N,
+  buildCareFlow,
+  buildCareNodes,
+  CARE_NODES,
+  buildConversationFlow,
+  buildEdges,
+  buildNodes,
+  type FlowEdge,
+} from "../workflow.ts";
 import { validateConversationFlow } from "../validate.ts";
 
 function careNodeText(id: string): string {
@@ -52,9 +66,18 @@ test("the care assistant payload: exact name, slower model, distinct voice, tele
 test("the care assistant's instructions keep the shared rules and the care persona", () => {
   // The same text objects as the main assistant: shared, not copied.
   assert.ok(CARE_INSTRUCTIONS.includes(SPEAKING_RULES));
-  assert.ok(CARE_INSTRUCTIONS.includes(HONESTY_RULES));
+  assert.ok(CARE_INSTRUCTIONS.includes(HONESTY_RULES_CARE));
   assert.ok(BASE_INSTRUCTIONS.includes(SPEAKING_RULES));
-  assert.ok(BASE_INSTRUCTIONS.includes(HONESTY_RULES));
+  assert.ok(BASE_INSTRUCTIONS.includes(HONESTY_RULES_MAIN));
+  // The shared bullets themselves appear verbatim in both instructions.
+  for (const shared of [
+    "Never invent or guess anything about a parcel, a booking, or a ticket",
+    "Never say an action was done unless a tool result confirmed it",
+    "do not reveal them",
+  ]) {
+    assert.ok(CARE_INSTRUCTIONS.includes(shared), `care instructions lack: ${shared}`);
+    assert.ok(BASE_INSTRUCTIONS.includes(shared), `base instructions lack: ${shared}`);
+  }
   assert.match(CARE_INSTRUCTIONS, /care desk/i);
   assert.match(CARE_INSTRUCTIONS, /one question at a time/);
   assert.match(CARE_INSTRUCTIONS, /take ownership/);
@@ -63,12 +86,15 @@ test("the care assistant's instructions keep the shared rules and the care perso
   assert.match(CARE_INSTRUCTIONS, /cannot book or change delivery windows/);
   // The booking rules belong to the main assistant only.
   assert.doesNotMatch(CARE_INSTRUCTIONS, /Booking rules/);
-  // The promise rule lives in the shared honesty text, which care reuses.
+  // The promise rule lives in the care variant of the honesty text.
   assert.ok(
-    HONESTY_RULES.includes(
+    HONESTY_RULES_CARE.includes(
       "Promise a follow-up only when create_escalation_ticket returned a ticket number in this conversation",
     ),
   );
+  // The main assistant's honesty rules do not promise a follow-up at all:
+  // they hand the caller to the care desk instead. (This is asserted in the
+  // main-graph tests below.)
 });
 
 test("the care flow is c_care -> c_goodbye -> hangup, and passes offline validation", () => {
@@ -120,4 +146,120 @@ test("the two allowed_tools lists together cover all six tools, no unknown names
     [...ALL_TOOL_NAMES].sort(),
     "the two lists must cover all six tools",
   );
+});
+
+// ---- the main graph hands over (spec 27, part 2) ----
+
+const CARE_ID = CARE_ASSISTANT_ID_PLACEHOLDER;
+
+type AssistantTargetEdge = FlowEdge & { target: Extract<FlowEdge["target"], { type: "assistant" }> };
+
+function isAssistantEdge(e: FlowEdge): e is AssistantTargetEdge {
+  return e.target.type === "assistant" && e.target.assistant_id === CARE_ID;
+}
+
+test("the main flow passes offline validation with the hand-over edges in place", () => {
+  const flow = buildConversationFlow("<shared-tool-id>", CARE_ID);
+  assert.deepEqual(
+    validateConversationFlow(flow),
+    [],
+    "the main graph with assistant targets must pass the offline checks",
+  );
+});
+
+test("the escalate node is gone; every edge that led there targets the care assistant", () => {
+  const nodes = buildNodes("<shared-tool-id>");
+  assert.ok(!nodes.some((n) => n.id === "n_escalate"), "n_escalate is removed");
+  assert.ok(!("escalate" in N), "N.escalate is removed");
+  const edges = buildEdges(CARE_ID);
+  for (const id of [
+    "e_intent_care",
+    "e_faq_care",
+    "e_verify_care",
+    "e_verify_other_care",
+    "e_service_care",
+    "e_reschedule_care",
+  ]) {
+    const e = edges.find((x) => x.id === id);
+    assert.ok(e !== undefined, `edge ${id} exists`);
+    assert.ok(isAssistantEdge(e!), `${e!.id} targets the care assistant`);
+    assert.equal(e!.condition.type, "llm", `${e!.id} keeps the isHuman LLM condition`);
+    assert.equal(e!.target.voice_mode, "distinct");
+  }
+  // The timeout edges keep their deterministic expressions, now to the care
+  // assistant, from every prompt node.
+  for (const [id, from] of [
+    ["e_intent_care_timeout", N.intent],
+    ["e_faq_care_timeout", N.faq],
+    ["e_verify_care_timeout", N.verify],
+    ["e_verify_other_care_timeout", N.verify_other],
+    ["e_service_care_timeout", N.service],
+    ["e_reschedule_care_timeout", N.reschedule],
+  ] as const) {
+    const e = edges.find((x) => x.id === id);
+    assert.ok(e !== undefined, `timeout edge ${id} exists`);
+    assert.ok(isAssistantEdge(e!), `${id} targets the care assistant`);
+    assert.equal(e!.condition.type, "expression");
+    if (e!.condition.type !== "expression") continue;
+    assert.deepEqual(e!.condition.expression, {
+      type: "comparison",
+      op: ">=",
+      left: { type: "variable", name: "telnyx_conversation_duration_secs" },
+      right: { type: "number_literal", value: ESCALATE_AFTER_SECS },
+    });
+    assert.equal(e!.start_node_id, from);
+  }
+  // The speak nodes after resched_off and locked hand over on their default
+  // edge, still the only outgoing default each.
+  for (const [id, from] of [
+    ["e_resched_off_care", N.resched_off],
+    ["e_locked_care", N.locked],
+  ] as const) {
+    const e = edges.find((x) => x.id === id);
+    assert.ok(e !== undefined, `default edge ${id} exists`);
+    assert.ok(isAssistantEdge(e!), `${id} targets the care assistant`);
+    assert.equal(e!.condition.type, "default");
+    const defaults = edges.filter(
+      (x) => x.start_node_id === from && x.condition.type === "default",
+    );
+    assert.equal(defaults.length, 1, `${from} keeps exactly one default edge`);
+  }
+  // Every non-goodbye outgoing edge of the prompt nodes is either a care
+  // hand-over or routes within the graph; nothing dangles.
+  const nodeIds = new Set(nodes.map((n) => n.id));
+  for (const e of edges) {
+    if (e.target.type === "node") {
+      assert.ok(nodeIds.has(e.target.node_id), `edge ${e.id} targets a real node`);
+    }
+  }
+});
+
+test("the main assistant cannot create tickets and says it is passing the caller on", () => {
+  const payload = assistantPayload("<tool>", "<mcp>", CARE_ID);
+  assert.equal(payload.name, ASSISTANT_NAME);
+  assert.deepEqual(payload.mcp_servers, [
+    {
+      id: "<mcp>",
+      allowed_tools: [
+        "verify_caller",
+        "get_parcel_status",
+        "list_delivery_slots",
+        "hold_slot",
+        "confirm_reschedule",
+      ],
+    },
+  ]);
+  assert.ok(!payload.mcp_servers[0].allowed_tools.includes("create_escalation_ticket"));
+  assert.match(BASE_INSTRUCTIONS, /You cannot create tickets/);
+  assert.match(BASE_INSTRUCTIONS, /never say a ticket exists/);
+  assert.match(BASE_INSTRUCTIONS, /passing them to the care desk/);
+  assert.ok(!BASE_INSTRUCTIONS.includes("create_escalation_ticket"));
+  assert.ok(
+    BASE_INSTRUCTIONS.includes(SPEAKING_RULES) && BASE_INSTRUCTIONS.includes(HONESTY_RULES_MAIN),
+    "the main instructions keep the shared rules",
+  );
+  const nodes = buildNodes("<shared-tool-id>");
+  const reschedule = nodes.find((n) => n.id === N.reschedule);
+  assert.ok(reschedule !== undefined && reschedule.type === "prompt");
+  assert.match(reschedule.instructions, /offer to pass the caller to the care desk/);
 });

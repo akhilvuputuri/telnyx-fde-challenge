@@ -7,14 +7,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { BASE_INSTRUCTIONS } from "../config.ts";
+import { BASE_INSTRUCTIONS, CARE_ASSISTANT_ID_PLACEHOLDER } from "../config.ts";
 import { buildEdges, N } from "../workflow.ts";
 import { extractConversation, scenarios } from "../chat-test.ts";
 import type { ScenarioOutcome } from "../chat-test.ts";
 
 type Message = Record<string, unknown>;
 
-const byId = new Map(buildEdges().map((e) => [e.id, e]));
+const byId = new Map(buildEdges(CARE_ASSISTANT_ID_PLACEHOLDER).map((e) => [e.id, e]));
 
 test("the verified expression edges leave intent as well as verify", () => {
   const service = byId.get("e_intent_service_expr");
@@ -25,7 +25,7 @@ test("the verified expression edges leave intent as well as verify", () => {
     [locked, "locked", N.locked],
   ] as const) {
     assert.equal(edge!.start_node_id, N.intent, `${edge!.id} leaves intent`);
-    assert.equal(edge!.target.node_id, to, `${edge!.id} targets the right node`);
+    assert.ok(edge!.target.type === "node" && edge!.target.node_id === to, `${edge!.id} targets the right node`);
     assert.equal(edge!.condition.type, "expression");
     if (edge!.condition.type !== "expression") continue;
     const expr = edge!.condition.expression;
@@ -37,7 +37,7 @@ test("the verified expression edges leave intent as well as verify", () => {
     });
   }
   // LLM and default edges stay after the expression edges for intent.
-  const order = buildEdges().filter((e) => e.start_node_id === N.intent);
+  const order = buildEdges(CARE_ASSISTANT_ID_PLACEHOLDER).filter((e) => e.start_node_id === N.intent);
   assert.equal(order[0]!.condition.type, "expression");
   assert.equal(order[1]!.condition.type, "expression");
 });

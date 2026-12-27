@@ -4,14 +4,15 @@
 // the hotline's three keys are hotline_*-named with their {{variable}}
 // values unchanged, and validate.ts must keep it that way. And after a failed
 // ticket the assistant promised "a colleague will still follow up with you",
-// which was untrue: a follow-up may now be promised only when
+// which was untrue: since spec 27 the care assistant owns tickets, so a
+// follow-up may be promised only by the care desk, and only when
 // create_escalation_ticket actually returned a ticket number.
 
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { BASE_INSTRUCTIONS, mcpServerPayload } from "../config.ts";
-import { buildNodes, N } from "../workflow.ts";
+import { BASE_INSTRUCTIONS, CARE_INSTRUCTIONS, mcpServerPayload } from "../config.ts";
+import { buildCareNodes, CARE_NODES, buildNodes, N } from "../workflow.ts";
 import { validateExtraMetaKeys } from "../validate.ts";
 
 test("extra_meta keys are hotline_*-named; the {{variable}} values are unchanged", () => {
@@ -49,32 +50,39 @@ test("validate rejects reserved extra_meta keys and accepts hotline_* ones", () 
 });
 
 test("a follow-up is promised only when a ticket number actually came back", () => {
-  // The base instructions carry the honesty rule...
+  // The care assistant's instructions carry the honesty rule...
   assert.ok(
-    BASE_INSTRUCTIONS.includes(
+    CARE_INSTRUCTIONS.includes(
       "Promise a follow-up only when create_escalation_ticket returned a ticket number in this conversation",
     ),
   );
-  assert.ok(BASE_INSTRUCTIONS.includes("no ticket was made"));
-  assert.ok(BASE_INSTRUCTIONS.includes("ring back during opening hours"));
+  assert.ok(CARE_INSTRUCTIONS.includes("no ticket was made"));
+  assert.ok(CARE_INSTRUCTIONS.includes("ring back during opening hours"));
 
-  const nodes = new Map(buildNodes("tool-<shared>").map((n) => [n.id, n]));
+  const careNodes = new Map(buildCareNodes("tool-<shared>").map((n) => [n.id, n]));
 
-  // ...the escalate node asks for ring-back wording on every failed path.
-  const escalate = nodes.get(N.escalate)!;
-  const escalateText = escalate.type === "prompt" ? escalate.instructions : "";
-  assert.match(escalateText, /only then say a colleague will follow up/);
-  assert.match(escalateText, /no ticket was made/);
-  assert.match(escalateText, /ring back during opening hours/);
+  // ...the care step asks for ring-back wording on every failed path...
+  const care = careNodes.get(CARE_NODES.care)!;
+  const careText = care.type === "prompt" ? care.instructions : "";
+  assert.match(careText, /only then say a colleague will follow up/);
+  assert.match(careText, /no ticket was made/);
+  assert.match(careText, /ring back during opening hours/);
   assert.ok(
-    !escalateText.includes("A human colleague will follow up with the caller."),
-    "the escalate node must not open with a follow-up promise",
+    !careText.includes("A human colleague will follow up with the caller."),
+    "the care step must not open with a follow-up promise",
   );
 
-  // ...and the speak nodes that route into escalate promise nothing at all.
+  // ...and the main assistant has no ticket tool, so it must never promise
+  // one: it passes the caller to the care desk instead.
+  assert.ok(!BASE_INSTRUCTIONS.includes("create_escalation_ticket"));
+  assert.match(BASE_INSTRUCTIONS, /You cannot create tickets/);
+  assert.match(BASE_INSTRUCTIONS, /passing them to the care desk/);
+
+  // The speak nodes that hand over to care promise nothing at all.
   const noPromise = /colleague|follow(?:ing)? up|will (?:call|ring) you back/i;
+  const mainNodes = new Map(buildNodes("tool-<shared>").map((n) => [n.id, n]));
   for (const id of [N.resched_off, N.locked]) {
-    const node = nodes.get(id)!;
+    const node = mainNodes.get(id)!;
     const message = node.type === "speak" ? node.message : "";
     assert.ok(message.trim() !== "", `${id} must still speak`);
     assert.doesNotMatch(message, noPromise, `${id} must not promise a follow-up`);

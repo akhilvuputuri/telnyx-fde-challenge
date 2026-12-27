@@ -51,10 +51,23 @@ export interface ToolFlowNode {
 
 export type FlowNode = SpeakNode | PromptNode | ToolFlowNode;
 
+// An edge either moves to a node of the same workflow, or hands the whole
+// conversation over to another assistant (measured on 27 December 2026: the
+// conversation id stays the same and the conversation's metadata.assistant_id
+// becomes the target assistant). voice_mode "distinct" keeps each assistant's
+// own voice, so the caller hears that someone else has picked up.
+export interface AssistantTarget {
+  type: "assistant";
+  assistant_id: string;
+  voice_mode: "unified" | "distinct";
+}
+
+export type EdgeTarget = { type: "node"; node_id: string } | AssistantTarget;
+
 export interface FlowEdge {
   id: string;
   start_node_id: string;
-  target: { type: "node"; node_id: string };
+  target: EdgeTarget;
   condition: EdgeCondition;
 }
 
@@ -135,9 +148,28 @@ function varEqEdge(
   return exprEdge(id, from, cmp("==", vr(variable), str(value)), to);
 }
 
-// telnyx_conversation_duration_secs >= <seconds> -> escalation
-function timeoutEdge(id: string, from: string, seconds: number, to: string): FlowEdge {
-  return exprEdge(id, from, cmp(">=", vr("telnyx_conversation_duration_secs"), num(seconds)), to);
+// Hand the conversation over to the care assistant (spec 27). The care
+// assistant must already exist when the main assistant is saved; offline
+// builds use config's CARE_ASSISTANT_ID_PLACEHOLDER.
+function assistantEdge(id: string, from: string, condition: EdgeCondition, assistantId: string): FlowEdge {
+  return {
+    id,
+    start_node_id: from,
+    target: { type: "assistant", assistant_id: assistantId, voice_mode: "distinct" },
+    condition,
+  };
+}
+
+// telnyx_conversation_duration_secs >= <seconds> -> hand over to the care
+// assistant. Spec 27: the escalate node is gone; the same duration rule now
+// funnels every still-open step straight into the care desk.
+function careTimeoutEdge(id: string, from: string, seconds: number, assistantId: string): FlowEdge {
+  return assistantEdge(
+    id,
+    from,
+    { type: "expression", expression: cmp(">=", vr("telnyx_conversation_duration_secs"), num(seconds)) },
+    assistantId,
+  );
 }
 
 // ---- node ids ----
@@ -152,7 +184,6 @@ export const N = {
   reschedule: "n_reschedule",
   resched_off: "n_resched_off",
   locked: "n_locked",
-  escalate: "n_escalate",
   goodbye: "n_goodbye",
   hangup: "n_hangup",
 } as const;
@@ -238,7 +269,7 @@ export function buildNodes(hangupSharedToolId: string): FlowNode[] {
         "When they choose one, call hold_slot with the tracking number and that slot's id, read the chosen window back " +
         "to the caller, and ask for an explicit yes: only a clear yes books it. After the caller says yes, " +
         "call confirm_reschedule with the tracking number and the slot id, and report exactly what the tool returned. " +
-        "When a tool says rescheduling is unavailable, say so and offer to raise a ticket for the caller instead. " +
+        "When a tool says rescheduling is unavailable, say so and offer to pass the caller to the care desk instead. " +
         "If any tool reports another problem, say what it said; never invent a booking.",
     ),
     speak(
@@ -251,22 +282,12 @@ export function buildNodes(hangupSharedToolId: string): FlowNode[] {
       "Locked out",
       "For security, this parcel is locked for the next fifteen minutes. Please call back after the lock expires.",
     ),
-    prompt(
-      N.escalate,
-      "Escalate to a colleague",
-      "The caller needs help this conversation could not give. If you do not already have it, ask for a one-line summary of " +
-        "the problem. Then call create_escalation_ticket with a short reason and that one-line summary. " +
-        "When the tool confirms a ticket, tell the caller the ticket number, read digit by digit if it contains digits, " +
-        "and only then say a colleague will follow up. If the tool fails or says tickets are unavailable, do not promise " +
-        "anything: say plainly that no ticket was made and ask the caller to ring back during opening hours, " +
-        `${COMPANY_FACTS.hours}. Never invent a ticket number. When the caller has nothing further, finish politely.`,
-    ),
     speak(N.goodbye, "Goodbye", GOODBYE_TEXT),
     toolStep(N.hangup, "End call", hangupSharedToolId),
   ];
 }
 
-export function buildEdges(): FlowEdge[] {
+export function buildEdges(careAssistantId: string): FlowEdge[] {
   const isHuman =
     "The caller has asked to speak with a human — a person, an agent, a colleague or a supervisor — " +
     "or asked to raise a ticket or make a complaint, or asked for a callback.";
@@ -274,8 +295,6 @@ export function buildEdges(): FlowEdge[] {
   // in a separate call after each reply, so the old "has nothing further"
   // wording fired as soon as the task was done — the assistant asked "anything
   // else?" and, with no caller message in between, said goodbye itself.
-  // Shared by the main assistant's goodbye edges and the care assistant's
-  // own "done" edge: in both flows only the caller's own farewell counts.
   const isDone = IS_DONE_PROMPT;
   return [
     // -- notice (speak): default advance --
@@ -291,7 +310,7 @@ export function buildEdges(): FlowEdge[] {
     // intent, so these can only fire on this call's own verify result.
     varEqEdge("e_intent_service_expr", N.intent, "verified", "yes", N.service),
     varEqEdge("e_intent_locked_expr", N.intent, "verified", "locked", N.locked),
-    timeoutEdge("e_intent_escalate_timeout", N.intent, ESCALATE_AFTER_SECS, N.escalate),
+    careTimeoutEdge("e_intent_care_timeout", N.intent, ESCALATE_AFTER_SECS, careAssistantId),
     llmEdge(
       "e_intent_faq",
       N.intent,
@@ -304,18 +323,18 @@ export function buildEdges(): FlowEdge[] {
       "The caller wants to ask about a specific parcel and has, or will give, its tracking number.",
       N.verify,
     ),
-    llmEdge("e_intent_escalate", N.intent, isHuman, N.escalate),
+    assistantEdge("e_intent_care", N.intent, { type: "llm", prompt: isHuman }, careAssistantId),
     llmEdge("e_intent_goodbye", N.intent, isDone, N.goodbye),
 
     // -- faq --
-    timeoutEdge("e_faq_escalate_timeout", N.faq, ESCALATE_AFTER_SECS, N.escalate),
+    careTimeoutEdge("e_faq_care_timeout", N.faq, ESCALATE_AFTER_SECS, careAssistantId),
     llmEdge(
       "e_faq_verify_other",
       N.faq,
       "The caller now wants to ask about a specific parcel, this one or another.",
       N.verify_other,
     ),
-    llmEdge("e_faq_escalate", N.faq, isHuman, N.escalate),
+    assistantEdge("e_faq_care", N.faq, { type: "llm", prompt: isHuman }, careAssistantId),
     llmEdge("e_faq_goodbye", N.faq, isDone, N.goodbye),
 
     // -- verify (first parcel; deterministic edges are safe here: a
@@ -325,7 +344,7 @@ export function buildEdges(): FlowEdge[] {
     //    intent, for the call that verifies before the graph has left intent) --
     varEqEdge("e_verify_service_expr", N.verify, "verified", "yes", N.service),
     varEqEdge("e_verify_locked_expr", N.verify, "verified", "locked", N.locked),
-    timeoutEdge("e_verify_escalate_timeout", N.verify, ESCALATE_AFTER_SECS, N.escalate),
+    careTimeoutEdge("e_verify_care_timeout", N.verify, ESCALATE_AFTER_SECS, careAssistantId),
     // Chat-path LLM edges (stored variables are voice-only). Spec 14: the
     // condition names the literal value inside the most recent verify_caller
     // result and excludes everything else — the model once took a locked
@@ -346,12 +365,12 @@ export function buildEdges(): FlowEdge[] {
         "has not arrived, or says anything else.",
       N.locked,
     ),
-    llmEdge("e_verify_escalate", N.verify, isHuman, N.escalate),
+    assistantEdge("e_verify_care", N.verify, { type: "llm", prompt: isHuman }, careAssistantId),
 
     // -- verify_other (a later, different parcel: LLM edges only, because
     //    `verified` is still yes from the first parcel and an expression edge
     //    would jump to service before this parcel is checked) --
-    timeoutEdge("e_verify_other_escalate_timeout", N.verify_other, ESCALATE_AFTER_SECS, N.escalate),
+    careTimeoutEdge("e_verify_other_care_timeout", N.verify_other, ESCALATE_AFTER_SECS, careAssistantId),
     llmEdge(
       "e_verify_other_service",
       N.verify_other,
@@ -368,10 +387,10 @@ export function buildEdges(): FlowEdge[] {
         "has not arrived, or says anything else.",
       N.locked,
     ),
-    llmEdge("e_verify_other_escalate", N.verify_other, isHuman, N.escalate),
+    assistantEdge("e_verify_other_care", N.verify_other, { type: "llm", prompt: isHuman }, careAssistantId),
 
     // -- service --
-    timeoutEdge("e_service_escalate_timeout", N.service, ESCALATE_AFTER_SECS, N.escalate),
+    careTimeoutEdge("e_service_care_timeout", N.service, ESCALATE_AFTER_SECS, careAssistantId),
     llmEdge(
       "e_service_reschedule",
       N.service,
@@ -390,36 +409,36 @@ export function buildEdges(): FlowEdge[] {
       "The caller wants to ask about a different parcel (another tracking number).",
       N.verify_other,
     ),
-    llmEdge("e_service_escalate", N.service, isHuman, N.escalate),
+    assistantEdge("e_service_care", N.service, { type: "llm", prompt: isHuman }, careAssistantId),
     llmEdge("e_service_goodbye", N.service, isDone, N.goodbye),
 
     // -- reschedule --
     varEqEdge("e_resched_off_expr", N.reschedule, "reschedule_enabled", "no", N.resched_off),
-    timeoutEdge("e_reschedule_escalate_timeout", N.reschedule, ESCALATE_AFTER_SECS, N.escalate),
+    careTimeoutEdge("e_reschedule_care_timeout", N.reschedule, ESCALATE_AFTER_SECS, careAssistantId),
     llmEdge(
       "e_reschedule_service",
       N.reschedule,
       "The booking is finished or the caller wants to go back to this parcel's current status.",
       N.service,
     ),
-    llmEdge("e_reschedule_escalate", N.reschedule, isHuman, N.escalate),
+    assistantEdge("e_reschedule_care", N.reschedule, { type: "llm", prompt: isHuman }, careAssistantId),
     llmEdge("e_reschedule_goodbye", N.reschedule, isDone, N.goodbye),
 
     // -- speak nodes: default advance --
-    defaultEdge("e_resched_off_escalate", N.resched_off, N.escalate),
-    defaultEdge("e_locked_escalate", N.locked, N.escalate),
+    assistantEdge("e_resched_off_care", N.resched_off, { type: "default" }, careAssistantId),
+    assistantEdge("e_locked_care", N.locked, { type: "default" }, careAssistantId),
     defaultEdge("e_goodbye_hangup", N.goodbye, N.hangup),
-
-    // -- escalate --
-    llmEdge("e_escalate_goodbye", N.escalate, isDone, N.goodbye),
   ];
 }
 
-export function buildConversationFlow(hangupSharedToolId: string): ConversationFlow {
+export function buildConversationFlow(
+  hangupSharedToolId: string,
+  careAssistantId: string,
+): ConversationFlow {
   return {
     start_node_id: START_NODE_ID,
     nodes: buildNodes(hangupSharedToolId),
-    edges: buildEdges(),
+    edges: buildEdges(careAssistantId),
   };
 }
 

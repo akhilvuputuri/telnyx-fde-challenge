@@ -7,6 +7,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
+import { CARE_ASSISTANT_ID_PLACEHOLDER } from "../config.ts";
 import { buildEdges } from "../workflow.ts";
 import { scenarios, extractConversation } from "../chat-test.ts";
 import type { Conversation, ScenarioOutcome } from "../chat-test.ts";
@@ -14,7 +15,7 @@ import type { Conversation, ScenarioOutcome } from "../chat-test.ts";
 type Message = Record<string, unknown>;
 
 test("verify_caller LLM edges fire only on the exact value of the most recent result", () => {
-  const byId = new Map(buildEdges().map((e) => [e.id, e]));
+  const byId = new Map(buildEdges(CARE_ASSISTANT_ID_PLACEHOLDER).map((e) => [e.id, e]));
   const locked = [
     byId.get("e_verify_locked_llm"),
     byId.get("e_verify_other_locked"),

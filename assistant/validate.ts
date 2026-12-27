@@ -23,6 +23,7 @@
 
 import { pathToFileURL } from "node:url";
 import {
+  buildCareFlow,
   buildConversationFlow,
   type ConversationFlow,
   type FlowEdge,
@@ -30,7 +31,12 @@ import {
   type PromptNode,
   isKnownVariable,
 } from "./workflow.ts";
-import { HANGUP_TOOL_ID_PLACEHOLDER, SAFE_DEFAULT_VARIABLES, mcpServerPayload } from "./config.ts";
+import {
+  CARE_ASSISTANT_ID_PLACEHOLDER,
+  HANGUP_TOOL_ID_PLACEHOLDER,
+  SAFE_DEFAULT_VARIABLES,
+  mcpServerPayload,
+} from "./config.ts";
 
 // Pull every {{placeholder}} out of a piece of node text.
 function placeholdersOf(text: string): string[] {
@@ -91,27 +97,49 @@ export function validateConversationFlow(flow: ConversationFlow): string[] {
       errors.push(`edge ${e.id}: start node ${e.start_node_id} does not exist`);
       continue;
     }
-    // Only node targets are used in this workflow.
-    const target = e.target as { type?: string; node_id?: string };
-    if (
-      target.type !== "node" ||
-      typeof target.node_id !== "string" ||
-      !nodeIds.has(target.node_id)
-    ) {
-      errors.push(`edge ${e.id}: target node ${String(target.node_id)} does not exist`);
-      continue;
+    // A target is either a node of this flow, or another assistant whose
+    // conversation takes over (spec 27).
+    const target = e.target as {
+      type?: string;
+      node_id?: unknown;
+      assistant_id?: unknown;
+      voice_mode?: unknown;
+    };
+    if (target.type === "node") {
+      if (
+        typeof target.node_id !== "string" ||
+        !nodeIds.has(target.node_id)
+      ) {
+        errors.push(`edge ${e.id}: target node ${String(target.node_id)} does not exist`);
+        continue;
+      }
+    } else if (target.type === "assistant") {
+      if (typeof target.assistant_id !== "string" || (target.assistant_id as string).trim() === "") {
+        errors.push(`edge ${e.id}: assistant target must name an assistant_id`);
+      }
+      if (target.voice_mode !== "unified" && target.voice_mode !== "distinct") {
+        errors.push(`edge ${e.id}: assistant target voice_mode must be "unified" or "distinct"`);
+      }
+    } else {
+      errors.push(`edge ${e.id}: unknown target type ${String(target.type)}`);
     }
+    // All outgoing edges (node- or assistant-targeted) count for the
+    // per-type rules below; only node targets advance the walk.
     (outgoing.get(e.start_node_id) as FlowEdge[]).push(e);
   }
 
-  // Reachability from the start node.
+  // Reachability from the start node. Assistant targets leave this graph, so
+  // they end the walk (the care assistant is reachable through them by
+  // construction: the ids are checked when the care flow itself validates).
   if (typeof flow.start_node_id === "string" && nodeIds.has(flow.start_node_id)) {
     const seen = new Set<string>([flow.start_node_id]);
     const queue: string[] = [flow.start_node_id];
     while (queue.length > 0) {
       const id = queue.pop() as string;
       for (const e of outgoing.get(id) as FlowEdge[]) {
-        const to = (e.target as { node_id: string }).node_id;
+        const target = e.target as { type?: string; node_id?: string };
+        if (target.type !== "node") continue;
+        const to = target.node_id as string;
         if (!seen.has(to)) {
           seen.add(to);
           queue.push(to);
@@ -220,7 +248,7 @@ export function validateExtraMetaKeys(
 }
 
 function main(): void {
-  const flow = buildConversationFlow(HANGUP_TOOL_ID_PLACEHOLDER);
+  const flow = buildConversationFlow(HANGUP_TOOL_ID_PLACEHOLDER, CARE_ASSISTANT_ID_PLACEHOLDER);
   const problems = [
     ...validateConversationFlow(flow),
     ...validateExtraMetaKeys(mcpServerPayload().extra_meta),

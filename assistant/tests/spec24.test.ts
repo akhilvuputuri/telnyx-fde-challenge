@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 
 import { COMPANY_FACTS, companyFactsSentence } from "../facts.ts";
 import { BASE_INSTRUCTIONS } from "../config.ts";
-import { buildNodes, N } from "../workflow.ts";
+import { buildNodes, buildCareNodes, CARE_NODES, N } from "../workflow.ts";
 import {
   GOODBYE_TEXT,
   HOURS_QUESTION,
@@ -36,6 +36,12 @@ function speakText(id: string): string {
   const node = nodeById.get(id);
   assert.ok(node !== undefined && node.type === "speak", `speak node ${id} exists`);
   return node.message;
+}
+
+function careNodeInstructions(id: string): string {
+  const node = buildCareNodes("<shared-tool-id>").find((n) => n.id === id);
+  assert.ok(node !== undefined && node.type === "prompt", `care prompt node ${id} exists`);
+  return node.instructions;
 }
 
 test("COMPANY_FACTS holds hours, delivery windows, no Sunday delivery, reschedule rule", () => {
@@ -66,9 +72,10 @@ test("the FAQ prompt states the facts from the one source", () => {
 test("the speak nodes that name the hours take them from COMPANY_FACTS", () => {
   assert.ok(speakText(N.resched_off).includes(COMPANY_FACTS.hours));
   assert.ok(faqInstructions().includes(COMPANY_FACTS.hours));
-  const escalate = nodeById.get(N.escalate);
-  assert.ok(escalate !== undefined && escalate.type === "prompt");
-  assert.ok(escalate.instructions.includes(COMPANY_FACTS.hours));
+  // Spec 27: the escalation step is the care assistant's c_care prompt; its
+  // ring-back wording names the hours too.
+  const careText = careNodeInstructions(CARE_NODES.care);
+  assert.ok(careText.includes(COMPANY_FACTS.hours));
 });
 
 test("the facts sentence itself satisfies the hours helper", () => {

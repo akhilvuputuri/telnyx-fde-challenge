@@ -10,6 +10,7 @@ import assert from "node:assert/strict";
 
 import { GOODBYE_TEXT, earlyGoodbyeTurns, extractConversation, scenarios } from "../chat-test.ts";
 import type { TranscriptEntry } from "../chat-test.ts";
+import { CARE_ASSISTANT_ID_PLACEHOLDER } from "../config.ts";
 import { buildEdges, N } from "../workflow.ts";
 
 type Message = Record<string, unknown>;
@@ -21,9 +22,12 @@ const t = (role: TranscriptEntry["role"], text: string): TranscriptEntry => ({
 });
 
 test("the goodbye edges demand the caller's own farewell, and share one condition", () => {
-  const goodbyeEdges = buildEdges().filter((e) => e.target.node_id === N.goodbye);
-  // intent, faq, service, reschedule and escalate all route to goodbye.
-  assert.equal(goodbyeEdges.length, 5);
+  const goodbyeEdges = buildEdges(CARE_ASSISTANT_ID_PLACEHOLDER).filter(
+    (e) => e.target.type === "node" && e.target.node_id === N.goodbye,
+  );
+  // intent, faq, service and reschedule all route to goodbye; the escalate
+  // node is gone (spec 27: those callers are handed to the care assistant).
+  assert.equal(goodbyeEdges.length, 4);
   const prompts = goodbyeEdges.map((e) => {
     assert.equal(e.condition.type, "llm", `${e.id} must be an llm edge`);
     return e.condition.type === "llm" ? e.condition.prompt : "";
@@ -38,7 +42,7 @@ test("the goodbye edges demand the caller's own farewell, and share one conditio
     assert.match(p, /Never/);
     assert.match(p, /asked something the caller has not answered/);
   }
-  // The escalate edge reuses the same constant as the other goodbye edges.
+  // All goodbye edges share the isDone condition.
   assert.equal(new Set(prompts).size, 1, "all goodbye edges share the isDone condition");
 });
 
