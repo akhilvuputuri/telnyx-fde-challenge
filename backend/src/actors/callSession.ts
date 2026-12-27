@@ -241,11 +241,7 @@ export class CallSession extends StatefulActor {
   // The alarm touches no other state, so it can never disturb verification
   // or the ticket. One storage span is recorded per attempt — success and
   // failure alike — without any of the file's content (spec 25 rules).
-  alarm(alarmInfo: AlarmInfo): Promise<void> {
-    return this.runCaseFileAlarm(alarmInfo);
-  }
-
-  private async runCaseFileAlarm(alarmInfo: AlarmInfo): Promise<void> {
+  async alarm(alarmInfo: AlarmInfo): Promise<void> {
     const started = Date.now();
     const state = await this.load(started);
     const pending = state.pending_case_file;
