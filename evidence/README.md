@@ -2,9 +2,9 @@
 
 `opencode-sessions/` holds the OpenCode sessions that wrote this repository's code and docs, exported with
 `opencode export`, one file per session, named after its spec in `specs/`. Follow-up specs 13, 15 and 18 continued the
-sessions of 12, 14 and 17; specs 28, 29 and 30 continued those of 25, 27 and 26. Secrets, the author's name and IP addresses, and local paths were removed; nothing else was edited.
+sessions of 12, 14 and 17; specs 28, 29 and 30 continued those of 25, 27 and 26, and spec 35 that of 34. Secrets, the author's name and IP addresses, and local paths were removed; nothing else was edited.
 
-Assistant messages by model, as recorded: GLM-5.3 961, GLM-5.3-Flash 1,412, GLM-5.2 75, all through the `telnyx` provider.
+Assistant messages by model, as recorded: GLM-5.3 961, GLM-5.3-Flash 1,635, GLM-5.2 75, all through the `telnyx` provider.
 
 ## What it cost
 
@@ -15,3 +15,6 @@ fixes (specs 21 to 24) therefore used GLM-5.3-Flash ($0.027 per 1M cached): abou
 
 The stretch goals (specs 25 to 32, all GLM-5.3-Flash) took the account balance from $15.03 to $9.70, which includes the
 live chat tests run against them.
+
+The voice hand-over work (specs 33 to 35, GLM-5.3-Flash) took it from $9.70 to $7.71, including two browser voice calls, eleven live chat
+rounds and the replays described in `docs/debugging-story.md`.
