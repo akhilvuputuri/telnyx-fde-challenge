@@ -270,7 +270,12 @@ For a technical audience, with the README as the backdrop:
    arithmetic (20 s ticks, 2 failures, ~48 s), the drill's measured 35 s with the
    tool named, `/metrics.json` and the log line shape; say plainly: no alert
    destination configured yet, and the watchdog cannot see the model's behaviour
-   or phone routing.
+   or phone routing. If asked what happens in a real outage: on 27 December 2026
+   the watchdog's deep check caught a real Telnyx API outage — down from 11:07:59
+   to 11:24:32 UTC (http_503) after a 41 s one at 11:05:55 — while Telnyx's own
+   status page said "All Systems Operational"; the balance and assistants APIs
+   also returned 503, the other three checks stayed up (the edge function
+   answered), and nobody was alerted: no destination is configured.
 6. **1.5 min — how it was built and what is not proven.** Telnyx-hosted GLM-5.3
    through OpenCode from `specs/`; reviews, live testing and small corrections
    with Claude Code directed by the candidate. Tests: 200 backend, 79 assistant,

@@ -403,3 +403,13 @@ Both calls ended by themselves. Two calls is a check, not a rate. Seen in
 the same calls: 7.5 and 8.2 s from the end of the caller's request until the
 care desk spoke, and 8.4 s when it made the ticket on the next turn;
 `create_escalation_ticket` itself took 0.6 and 1.5 s in the backend logs.
+
+## The outage the watchdog saw first
+
+The voice retest had to wait out a real Telnyx API outage. The watchdog's
+deep check was down from 11:07:59 to 11:24:32 UTC (http_503) after a 41 s
+one at 11:05:55, while Telnyx's status page said "All Systems Operational"
+when read at about 11:09. The balance and assistants APIs also returned 503.
+The other three checks stayed up: the edge function itself answered. Nobody
+was alerted by the watchdog: no alert destination is configured, so the
+outage shows in the watchdog's status history, not in a notification.
