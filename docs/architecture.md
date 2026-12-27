@@ -16,7 +16,7 @@ flowchart TB
   subgraph platform["Telnyx assistant platform"]
     direction TB
     flow["assistant merlion-parcel-hotline<br>model GLM-5.3-Flash, telephony enabled<br>conversation flow: 11 nodes / 36 edges<br>allowed_tools: the five parcel tools, no ticket tool"]
-    careflow(["assistant merlion-parcel-care<br>model GLM-5.3, voice Telnyx.Bayan.Amanda<br>flow: c_care / c_goodbye / c_hangup<br>allowed_tools: create_escalation_ticket, get_parcel_status"])
+    careflow(["assistant merlion-parcel-care<br>model GLM-5.2, voice Telnyx.Bayan.Amanda<br>flow: c_care / c_goodbye / c_hangup<br>allowed_tools: create_escalation_ticket, get_parcel_status"])
     dynvars["dynamic_variables defaults<br>assistant-side, identical to the webhook's safe defaults"]
     mcpclient["MCP client merlion-parcel-mcp (both assistants)<br>extra_meta hotline_conversation_id, hotline_call_control_id, hotline_end_user_target"]
   end

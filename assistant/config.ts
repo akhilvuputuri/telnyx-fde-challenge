@@ -81,8 +81,12 @@ Tools and routing: use your tools and the routing options of the current step wh
 
 export const CARE_ASSISTANT_NAME = "merlion-parcel-care";
 // A complaint needs a good summary more than speed, so the care desk runs the
-// slower model instead of the main assistant's Flash variant.
-export const CARE_MODEL = "zai-org/GLM-5.3";
+// slower model instead of the main assistant's Flash variant. The spec's
+// zai-org/GLM-5.3 was wrong: the live API refused it before anything was
+// saved, with 422 `Model zai-org/GLM-5.3 is not available for AI Assistants`
+// (27 December 2026); an assistant created with zai-org/GLM-5.2 answered over
+// chat the same day, so that is the care model.
+export const CARE_MODEL = "zai-org/GLM-5.2";
 // Kept distinct from the main assistant's default voice so a hand-over is
 // audible: the caller hears that the care desk has picked up.
 export const CARE_VOICE = "Telnyx.Bayan.Amanda";

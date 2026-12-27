@@ -187,8 +187,10 @@ differ in their instructions, model, voice and allowed tools:
   `list_delivery_slots`, `hold_slot`, `confirm_reschedule` — the other five
   tools plus nothing else. Its instructions say it cannot create tickets and
   never says a ticket exists: it passes the caller to the care desk.
-- Care assistant `merlion-parcel-care`, model `zai-org/GLM-5.3` (a complaint
-  needs a good summary more than speed), voice `Telnyx.Bayan.Amanda` —
+- Care assistant `merlion-parcel-care`, model `zai-org/GLM-5.2` (a complaint
+  needs a good summary more than speed; the spec's `zai-org/GLM-5.3` is not
+  available for AI Assistants — the live API answered 422), voice
+  `Telnyx.Bayan.Amanda` —
   distinct from the main assistant's voice so a hand-over is audible,
   `enabled_features: ["telephony"]` (web calls off), `time_limit_secs: 900`,
   `greeting` empty (the conversation is already in progress).

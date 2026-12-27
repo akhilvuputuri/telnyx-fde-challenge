@@ -82,7 +82,7 @@ flowchart LR
 
   subgraph telnyx["Telnyx assistant platform"]
     assistant["assistant merlion-parcel-hotline<br>GLM-5.3-Flash, conversation flow<br>11 nodes / 36 edges, all as code"]
-    care["assistant merlion-parcel-care<br>GLM-5.3, owns the ticket tool<br>hand-over keeps the conversation id"]
+    care["assistant merlion-parcel-care<br>GLM-5.2, owns the ticket tool<br>hand-over keeps the conversation id"]
     assistant -->|"complaint, human, timeout"| care
   end
 

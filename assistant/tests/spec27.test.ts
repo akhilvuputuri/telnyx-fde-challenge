@@ -24,6 +24,7 @@ import {
   HONESTY_RULES_CARE,
   HONESTY_RULES_MAIN,
   MAIN_ALLOWED_TOOLS,
+  MODEL,
   SPEAKING_RULES,
 } from "../config.ts";
 import {
@@ -52,7 +53,12 @@ test("the care assistant payload: exact name, slower model, distinct voice, tele
   const payload = careAssistantPayload("tool-x", "mcp-x");
   assert.equal(payload.name, CARE_ASSISTANT_NAME);
   assert.notEqual(CARE_ASSISTANT_NAME, ASSISTANT_NAME);
-  assert.equal(CARE_MODEL, "zai-org/GLM-5.3");
+  // The spec's zai-org/GLM-5.3 was rejected live with a 422 ("Model
+  // zai-org/GLM-5.3 is not available for AI Assistants"); a regression here
+  // would fail the deploy again before anything is saved.
+  assert.equal(CARE_MODEL, "zai-org/GLM-5.2");
+  assert.notEqual(CARE_MODEL, "zai-org/GLM-5.3");
+  assert.notEqual(CARE_MODEL, MODEL);
   assert.deepEqual(payload.voice_settings, { voice: CARE_VOICE });
   assert.equal(CARE_VOICE, "Telnyx.Bayan.Amanda");
   assert.deepEqual(payload.enabled_features, ["telephony"]);
