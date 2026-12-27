@@ -346,8 +346,10 @@ cd backend && npm install && npx tsc --noEmit && npm test && telnyx-edge ship &&
 cd watchdog && npm install && npm test && npm run typecheck && telnyx-edge ship && cd ..
 curl "https://<your-watchdog-url>/start"          # idempotent; arms the 20 s alarm
 
-# 4. Assistant: validates the graph offline, then deploys idempotently
-#    (secret -> MCP server -> hangup tool -> assistant), never duplicates
+# 4. Assistants: validate both graphs offline, then deploy idempotently
+#    (secret -> MCP server -> hangup tool -> care assistant -> main assistant;
+#    the main flow's hand-over edges need the care assistant's id), never
+#    duplicates
 export TELNYX_API_KEY=... MCP_TOKEN=...
 node --experimental-strip-types assistant/validate.ts
 node --experimental-strip-types assistant/deploy.ts --dry-run

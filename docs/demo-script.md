@@ -206,7 +206,8 @@ For a technical audience, with the README as the backdrop:
 6. **1.5 min — how it was built and what is not proven.** Telnyx-hosted GLM-5.3
    through OpenCode from `specs/`; reviews, live testing and small corrections
    with Claude Code directed by the candidate. Tests: 132 backend, 62 watchdog,
-   58 assistant unit tests plus 14 live chat runs and five browser voice calls.
+   72 assistant unit tests plus 16 live chat runs (13 scenarios; reschedule and
+   isolation run twice) and five browser voice calls.
    Known limits: fictional
    data, phone dial path untested, voice-only variable routing, no alerts. Finish on
    "what I would do next": wire `ALERT_URL`, buy the number, then test the voice
