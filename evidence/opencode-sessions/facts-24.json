@@ -2,7 +2,7 @@
   "info": {
     "id": "ses_d497c7ee8ffeTQrYNF3T2kF4Lm",
     "slug": "curious-island",
-    "projectID": "30a474a3482c4f8bdec947cdac3e029d00f7ac52",
+    "projectID": "7e1c2f8cf1d989b490f935df4a9c4cdd66150c79",
     "directory": ".",
     "path": "",
     "title": "facts-24",
@@ -153,7 +153,7 @@
           "type": "file",
           "mime": "text/plain",
           "filename": "24-company-facts.md",
-          "url": "file:///home/user/Library/Application%20Support/Claude/scratch-workspaces/184fa93a-eba0-4bca-8c20-808e9b2fa8cd/3226f362-26d8-4e63-93f9-f15e0d108cfa/scratch-2026-12-08-ba4d4d/telnyx-fde-challenge/specs/24-company-facts.md",
+          "url": "file:///project/specs/24-company-facts.md",
           "id": "prt_2b68381ee003l7m19x2Firm2cN",
           "sessionID": "ses_d497c7ee8ffeTQrYNF3T2kF4Lm",
           "messageID": "msg_2b6838128001BeXW8oUHncoWpX"

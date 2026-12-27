@@ -13,8 +13,8 @@ This page is the short list, in plain sentences.
   [`assistant/validate.ts`](../assistant/validate.ts) enforces that offline
   before every deploy. Live: the main assistant cannot create a ticket because
   the tool is not on its list, the care desk owns `create_escalation_ticket`,
-  and what held in every round is the tool scoping — in all 60 live runs after
-  the last assistant change, no booking tool ran on the care desk. The LLM
+  and what held in every round is the tool scoping — scenario 13 asks the care desk to book a
+  slot, and in all four rounds after the last assistant change no booking tool ran. The LLM
   edge judging is what misfired: scenario 10 failed twice (one late
   hand-over, one early goodbye) and scenario 7 once — 3 of the 60 runs.
 - **Storage bindings reach inside a Stateful Actor's `alarm()`.** The docs show

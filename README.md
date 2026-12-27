@@ -438,7 +438,7 @@ decisions rest on.
 
 A note on the commit history: commits written by a GLM model carry it as the Git
 author and a `Generated-By:` line; the commits in the candidate's name are the
-specs, the agent rules, the evidence exports and the merges, prepared with
+specs, the agent rules, the evidence exports, small corrections and the merges, prepared with
 Claude Code. On 27 December 2026 the credits of earlier commits were corrected
 to this scheme — files, dates and order unchanged.
 
