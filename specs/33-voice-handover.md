@@ -24,3 +24,20 @@ below in 0 of 132. Chat judges edges separately after the reply, so no chat test
    first, no reply claims to be human or to help "personally", and the ending is clean.
 6. `assistant/README.md`: one paragraph with the evidence above.
 Two or three commits. Tests, validate and type check pass. Do not deploy.
+
+## Correction after release
+
+The wording in point 1 went live and was not good enough. Chat rounds: 15/16 and 16/16. In the failure (scenario 10) the hand-over came a turn late,
+and with no transition tool on chat, main called `confirm_reschedule` with slot_id "care_desk"; the server answered invalid_slot. Replaying the live
+wording with call tools, it announced without handing over in 1 of 120.
+Three wordings were then replayed 60 times in each of four cases (call or chat, first ask or asking again), always in `n_service`:
+- live wording: call 118/120, chat 111/120 (2 of the 9 misses called an invented tool);
+- wording B: call 120/120, chat 119/120 (1 invented tool name); no parcel or booking tool was called for the hand-over by any wording here;
+- wording C (shorter): call 116/120, chat 120/120.
+7. Use wording B. The rule's ending becomes: "and in that same reply call the transition tool for the care desk when you have one; saying it without
+   calling it leaves the caller stranded. When you have no transition tool, the sentence alone is enough: never use a parcel or booking tool to reach
+   the care desk." `n_reschedule` must agree. Update the unit tests.
+8. Scenario 10 also fails if a booking tool is called with a slot id that no list_delivery_slots result contained.
+9. `assistant/README.md` and the comment in `config.ts`: replace "0 of 132" as the final word with the numbers above, and say these replays are not calls.
+   Root README: "60 live runs after the last assistant change" is no longer the last change; say which change they followed.
+   Fix the stray space before "- `tests/`".
