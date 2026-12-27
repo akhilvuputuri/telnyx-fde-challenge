@@ -285,6 +285,37 @@ that care is on record right after the asking turn, and that the main
 assistant's reply on that turn carries no question mark — so a relapse fails
 the suite instead of waiting for a live call to show it.
 
+## The hand-over names the routing option (spec 33)
+
+The next two live voice calls (27 December 2026) split the failure in two.
+Call C opened with "I would like to speak to a person": the hand-over worked,
+but the care desk then refused to book a slot (it has no booking tools), told
+the caller — who had just asked for a person — "I'm here to help you
+personally", and after "the box is crushed and the item inside is broken" it
+asked for a tracking number twice instead of making the ticket; the caller
+said goodbye and no ticket was made. Call D asked for a ticket instead of a
+window mid-booking: the main assistant said "I'm passing you to the care desk
+now" and then stayed — the caller hung up with no ticket. The cause of D is
+call-shaped: on calls an LLM edge is a tool (`transition__<edge id>`) the
+model must select in the same turn as its reply, and Telnyx warns that
+instructions can suppress that selection ("LLM conditions" in the workflow
+docs); the spec-29 rule said "nothing else" and "the hand-over happens by
+itself", which reads as announce-only. Replaying that moment to
+GLM-5.3-Flash with the same tools, the old wording announced the hand-over
+without selecting the transition in 4 of 132 runs, and the new wording —
+"…and in that same reply select the routing option that hands the caller to
+the care desk. Saying it without selecting it leaves the caller stranded." —
+did so in 0 of 132. Chat judges edges separately after the reply, so no chat
+test can catch this; the wording tests in `tests/spec33.test.ts` are the
+guard. The care desk half is fixed the other way: `c_care` now calls
+`create_escalation_ticket` the moment a problem is described (a tracking
+number is useful but never needed — include it only if it was already given,
+never ask for one first; the `get_parcel_status` lookup is only for a parcel
+the caller already named), its rules say it is an automated assistant that
+never implies being a human, and a caller who asks for a person is told that
+a ticket puts the problem in front of a colleague, then asked what the
+problem is. Chat scenario 14 replays call C end to end.
+
 ## Tool scoping, measured
 
 MCP servers attach to the whole assistant. On a test assistant,
