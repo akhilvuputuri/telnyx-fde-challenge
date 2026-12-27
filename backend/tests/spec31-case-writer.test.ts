@@ -9,13 +9,29 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import type { PendingCaseFile } from "../src/casefiles.ts";
-import { captureLogs, makeFakeDeps, testUuid } from "./fakes.ts";
+import { callTool } from "../src/tools.ts";
+import {
+  traceUrlFor,
+  CASE_FILE_MAX_AGE_MS,
+  type PendingCaseFile,
+} from "../src/casefiles.ts";
+import { captureLogs, makeFakeDeps, testUuid, toolCtx } from "./fakes.ts";
 
 type Deps = ReturnType<typeof makeFakeDeps>;
 
 const MIN = 60_000;
 
+// The tool path with default (wall-clock) deps, as in spec 26.
+async function createTicket(deps: Deps, conversationId: string): Promise<string> {
+  const result = await callTool(toolCtx(deps, { conversationId }), "create_escalation_ticket", {
+    reason: "parcel delayed twice",
+    summary: "Second delay this week, caller is upset",
+  });
+  assert.equal(result.ok, true);
+  return result.ticket_id as string;
+}
+
+// The pending entry the CallSession hands over, as ensureTicket builds it.
 function entry(ticketId: string, conversationId: string, now: number): PendingCaseFile {
   return {
     ticket_id: ticketId,
@@ -264,4 +280,168 @@ test("a failing span write does not fail or duplicate the put", async () => {
   const state = deps.writerState(ticketId)!;
   assert.equal(state.pending, null);
   assert.ok(state.stored !== null);
+});
+
+// ---- 4. the call's own actor must not wait for the bucket (spec 31) --------
+
+test("while the case-file put hangs, isVerifiedForParcel and a repeated ensureTicket answer", async () => {
+  const deps = makeFakeDeps();
+  const conversationId = testUuid("conv-s31-hang");
+  const ticketId = await createTicket(deps, conversationId);
+
+  // The hand-off is acknowledged at once: nothing pending on the session,
+  // whose alarm has already returned before the bucket is touched.
+  await deps.deliverSessionAlarm(conversationId);
+  assert.equal(deps.sessionState(conversationId)!.pending_case_file, null);
+  assert.equal(deps.sessionAlarmAt(conversationId), null);
+
+  // The writer's put hangs. The session must still answer.
+  deps.caseBucket.holdNextPuts = 1;
+  const putRun = deps.deliverWriterAlarm(ticketId);
+  try {
+    const answered = await Promise.race([
+      (async () => {
+        const verified = await deps
+          .session(conversationId)
+          .isVerifiedForParcel("MP1001");
+        const repeat = await deps
+          .session(conversationId)
+          .ensureTicket(Date.now(), {
+            reason: "asked again",
+            summary: "asked again",
+            trace_url: traceUrlFor(conversationId),
+          });
+        return { verified, repeat };
+      })(),
+      new Promise<never>((_resolve, reject) =>
+        setTimeout(() => reject(new Error("session call blocked behind the put")), 500),
+      ),
+    ]);
+    assert.equal(answered.verified, false);
+    assert.equal(answered.repeat.created, false);
+    assert.equal(answered.repeat.ticket_id, ticketId);
+  } finally {
+    deps.caseBucket.releasePuts();
+    await putRun;
+  }
+  assert.equal(deps.caseFilePuts().length, 1);
+});
+
+// ---- 5. a crash between the ack and the clear still gives one object -------
+
+test("a crash between the hand-off ack and the clear gives one object", async () => {
+  const deps = makeFakeDeps();
+  const conversationId = testUuid("conv-s31-crash-clear");
+  const ticketId = await createTicket(deps, conversationId);
+
+  // The clear fails after enqueue was acknowledged: the alarm dies mid-way,
+  // the session entry survives, and the writer already holds its copy.
+  deps.failSessionStatePuts(conversationId, 1);
+  await assert.rejects(deps.deliverSessionAlarm(conversationId));
+  assert.equal(
+    deps.sessionState(conversationId)!.pending_case_file !== null,
+    true,
+    "the clear must not have committed",
+  );
+  assert.ok(deps.writerState(ticketId)!.pending !== null);
+
+  // The writer stores the file once; the redelivered hand-off is
+  // acknowledged idempotently (the marker is there) and clears the session.
+  await deps.deliverWriterAlarm(ticketId);
+  assert.equal(deps.caseFilePuts().length, 1);
+
+  await deps.deliverSessionAlarm(conversationId);
+  assert.equal(deps.sessionState(conversationId)!.pending_case_file, null);
+  assert.equal(deps.caseFilePuts().length, 1); // still one object
+  assert.equal(deps.sessionState(conversationId)!.ticket_id, ticketId);
+});
+
+test("a crash after the writer stored the file, before the session cleared, gives one object", async () => {
+  const deps = makeFakeDeps();
+  const conversationId = testUuid("conv-s31-crash-stored");
+  const ticketId = await createTicket(deps, conversationId);
+  const pending = deps.sessionState(conversationId)!.pending_case_file!;
+  await deps.deliverSessionAlarm(conversationId);
+  await deps.deliverWriterAlarm(ticketId);
+  assert.equal(deps.caseFilePuts().length, 1);
+
+  // Simulate the crash: the clear never committed, so the redelivered
+  // alarm finds the entry and re-enqueues it.
+  const state = deps.sessionState(conversationId)!;
+  await deps.putSessionState(conversationId, { ...state, pending_case_file: pending });
+
+  await deps.deliverSessionAlarm(conversationId);
+  assert.equal(deps.caseFilePuts().length, 1); // still one object
+  assert.equal(deps.sessionState(conversationId)!.pending_case_file, null);
+  assert.equal(deps.writerState(ticketId)!.pending, null);
+});
+
+// ---- 6. a failed hand-off: retry with the same backoff ---------------------
+
+test("a failed enqueue keeps the session entry and retries with the same backoff", async () => {
+  const capture = captureLogs();
+  const deps = makeFakeDeps();
+  const conversationId = testUuid("conv-s31-handoff-retry");
+  const ticketId = await createTicket(deps, conversationId);
+  try {
+    deps.failWriterEnqueues(ticketId, 1);
+    await deps.deliverSessionAlarm(conversationId);
+
+    // Kept in the session, one failed attempt counted, a retry soon.
+    const pending = deps.sessionState(conversationId)!.pending_case_file;
+    assert.ok(pending !== null);
+    assert.equal(pending!.ticket_id, ticketId);
+    assert.equal(pending!.attempts, 1);
+    const retryAt = deps.sessionAlarmAt(conversationId);
+    assert.ok(retryAt !== null);
+    assert.ok(retryAt! > Date.now() + 4_500 && retryAt! < Date.now() + 5_500);
+    assert.equal(deps.writerState(ticketId), null); // the writer never got it
+    const handoffRetry = capture.lines.filter((l) => l.event === "case_file_handoff_retry");
+    assert.equal(handoffRetry.length, 1);
+    assert.equal(handoffRetry[0]!.ticket_id, ticketId);
+
+    // The next hand-off is acknowledged, the entry cleared, the file written.
+    await deps.deliverSessionAlarm(conversationId);
+    assert.equal(deps.sessionState(conversationId)!.pending_case_file, null);
+    assert.equal(deps.sessionAlarmAt(conversationId), null);
+    await deps.deliverWriterAlarm(ticketId);
+    assert.equal(deps.caseFilePuts().length, 1);
+  } finally {
+    capture.restore();
+  }
+});
+
+test("a hand-off that stays unacknowledged past 24 h logs it as given up", async () => {
+  const capture = captureLogs();
+  const deps = makeFakeDeps();
+  const conversationId = testUuid("conv-s31-handoff-giveup");
+  const ticketId = await createTicket(deps, conversationId);
+  try {
+    // Age the pending entry past the 24 h window.
+    const state = deps.sessionState(conversationId)!;
+    await deps.putSessionState(conversationId, {
+      ...state,
+      pending_case_file: {
+        ...state.pending_case_file!,
+        created_at: Date.now() - CASE_FILE_MAX_AGE_MS - MIN,
+      },
+    });
+
+    deps.failWriterEnqueues(ticketId, 1);
+    await deps.deliverSessionAlarm(conversationId);
+
+    // Cleared with nothing ever handed over, and no alarm left armed.
+    assert.equal(deps.caseFilePuts().length, 0);
+    assert.equal(deps.sessionState(conversationId)!.pending_case_file, null);
+    assert.equal(deps.sessionAlarmAt(conversationId), null);
+    assert.equal(deps.sessionState(conversationId)!.ticket_id, ticketId);
+    assert.equal(deps.writerState(ticketId), null);
+
+    const gaveUp = capture.lines.filter((l) => l.event === "case_file_handoff_gave_up");
+    assert.equal(gaveUp.length, 1);
+    assert.equal(gaveUp[0]!.ticket_id, ticketId);
+    assert.equal(gaveUp[0]!.trace_id, conversationId);
+  } finally {
+    capture.restore();
+  }
 });
