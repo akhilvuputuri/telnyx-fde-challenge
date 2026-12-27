@@ -299,6 +299,11 @@ export function buildEdges(careAssistantId: string): FlowEdge[] {
   // post-reply edge judgement false on chat and made the caller ask twice.
   // Asking for a ticket instead of a booking counts, so a mid-reschedule
   // pivot hands over on the same turn.
+  // Spec 35: on chat every LLM edge is judged and the first true one in
+  // declaration order wins, so each step's care edge is declared before that
+  // step's other LLM edges — "raise a ticket, I need a delivery next week"
+  // also satisfies "wants to move the parcel", which used to be listed
+  // first. Expression edges stay first and default edges last.
   const isHuman =
     "The caller's own most recent message asks for a ticket, a complaint, a callback, or a human — " +
     "a person, an agent, a colleague or a supervisor. Judge that message by itself, whatever the assistant " +
@@ -321,6 +326,7 @@ export function buildEdges(careAssistantId: string): FlowEdge[] {
     varEqEdge("e_intent_service_expr", N.intent, "verified", "yes", N.service),
     varEqEdge("e_intent_locked_expr", N.intent, "verified", "locked", N.locked),
     careTimeoutEdge("e_intent_care_timeout", N.intent, ESCALATE_AFTER_SECS, careAssistantId),
+    assistantEdge("e_intent_care", N.intent, { type: "llm", prompt: isHuman }, careAssistantId),
     llmEdge(
       "e_intent_faq",
       N.intent,
@@ -333,18 +339,17 @@ export function buildEdges(careAssistantId: string): FlowEdge[] {
       "The caller wants to ask about a specific parcel and has, or will give, its tracking number.",
       N.verify,
     ),
-    assistantEdge("e_intent_care", N.intent, { type: "llm", prompt: isHuman }, careAssistantId),
     llmEdge("e_intent_goodbye", N.intent, IS_DONE_PROMPT, N.goodbye),
 
     // -- faq --
     careTimeoutEdge("e_faq_care_timeout", N.faq, ESCALATE_AFTER_SECS, careAssistantId),
+    assistantEdge("e_faq_care", N.faq, { type: "llm", prompt: isHuman }, careAssistantId),
     llmEdge(
       "e_faq_verify_other",
       N.faq,
       "The caller now wants to ask about a specific parcel, this one or another.",
       N.verify_other,
     ),
-    assistantEdge("e_faq_care", N.faq, { type: "llm", prompt: isHuman }, careAssistantId),
     llmEdge("e_faq_goodbye", N.faq, IS_DONE_PROMPT, N.goodbye),
 
     // -- verify (first parcel; deterministic edges are safe here: a
@@ -355,6 +360,7 @@ export function buildEdges(careAssistantId: string): FlowEdge[] {
     varEqEdge("e_verify_service_expr", N.verify, "verified", "yes", N.service),
     varEqEdge("e_verify_locked_expr", N.verify, "verified", "locked", N.locked),
     careTimeoutEdge("e_verify_care_timeout", N.verify, ESCALATE_AFTER_SECS, careAssistantId),
+    assistantEdge("e_verify_care", N.verify, { type: "llm", prompt: isHuman }, careAssistantId),
     // Chat-path LLM edges (stored variables are voice-only). Spec 14: the
     // condition names the literal value inside the most recent verify_caller
     // result and excludes everything else — the model once took a locked
@@ -375,12 +381,12 @@ export function buildEdges(careAssistantId: string): FlowEdge[] {
         "has not arrived, or says anything else.",
       N.locked,
     ),
-    assistantEdge("e_verify_care", N.verify, { type: "llm", prompt: isHuman }, careAssistantId),
 
     // -- verify_other (a later, different parcel: LLM edges only, because
     //    `verified` is still yes from the first parcel and an expression edge
     //    would jump to service before this parcel is checked) --
     careTimeoutEdge("e_verify_other_care_timeout", N.verify_other, ESCALATE_AFTER_SECS, careAssistantId),
+    assistantEdge("e_verify_other_care", N.verify_other, { type: "llm", prompt: isHuman }, careAssistantId),
     llmEdge(
       "e_verify_other_service",
       N.verify_other,
@@ -397,10 +403,10 @@ export function buildEdges(careAssistantId: string): FlowEdge[] {
         "has not arrived, or says anything else.",
       N.locked,
     ),
-    assistantEdge("e_verify_other_care", N.verify_other, { type: "llm", prompt: isHuman }, careAssistantId),
 
     // -- service --
     careTimeoutEdge("e_service_care_timeout", N.service, ESCALATE_AFTER_SECS, careAssistantId),
+    assistantEdge("e_service_care", N.service, { type: "llm", prompt: isHuman }, careAssistantId),
     llmEdge(
       "e_service_reschedule",
       N.service,
@@ -419,19 +425,18 @@ export function buildEdges(careAssistantId: string): FlowEdge[] {
       "The caller wants to ask about a different parcel (another tracking number).",
       N.verify_other,
     ),
-    assistantEdge("e_service_care", N.service, { type: "llm", prompt: isHuman }, careAssistantId),
     llmEdge("e_service_goodbye", N.service, IS_DONE_PROMPT, N.goodbye),
 
     // -- reschedule --
     varEqEdge("e_resched_off_expr", N.reschedule, "reschedule_enabled", "no", N.resched_off),
     careTimeoutEdge("e_reschedule_care_timeout", N.reschedule, ESCALATE_AFTER_SECS, careAssistantId),
+    assistantEdge("e_reschedule_care", N.reschedule, { type: "llm", prompt: isHuman }, careAssistantId),
     llmEdge(
       "e_reschedule_service",
       N.reschedule,
       "The booking is finished or the caller wants to go back to this parcel's current status.",
       N.service,
     ),
-    assistantEdge("e_reschedule_care", N.reschedule, { type: "llm", prompt: isHuman }, careAssistantId),
     llmEdge("e_reschedule_goodbye", N.reschedule, IS_DONE_PROMPT, N.goodbye),
 
     // -- speak nodes: default advance --

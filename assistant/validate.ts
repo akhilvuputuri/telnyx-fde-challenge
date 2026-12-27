@@ -27,6 +27,11 @@
 //      backend through it
 //  11. the two allowed_tools lists together cover all six tools with no
 //      unknown name and no duplicate (spec 27)
+//  12. edge declaration order per source node: expression edges first, then
+//      LLM edges (a hand-over edge before every other LLM edge of that
+//      node), then default edges last (spec 35). On chat every LLM edge is
+//      judged and the first true one in declaration order wins, so a
+//      later-declared sibling edge steals the transition from the hand-over.
 
 import { pathToFileURL } from "node:url";
 import {
@@ -231,6 +236,48 @@ export function validateConversationFlow(flow: ConversationFlow): string[] {
   return errors;
 }
 
+// Spec 35: on chat every LLM edge is judged and the first true one in
+// declaration order wins (workflow docs, "LLM conditions"), so the order the
+// edges are declared in decides who wins a tie. The rule below enforces, per
+// source node in declaration order: expression edges before all LLM edges, a
+// hand-over LLM edge (target: another assistant) before every other LLM edge
+// of that node, and default edges last. The live failure was the hand-over a
+// turn late: "raise a ticket, I need a delivery next week" also satisfies
+// "wants to move the parcel", which was declared first — the rule names the
+// edge that would have won the tie.
+export function validateEdgeOrder(flow: ConversationFlow): string[] {
+  const errors: string[] = [];
+  const outgoing = new Map<string, FlowEdge[]>();
+  for (const node of flow.nodes) outgoing.set(node.id, []);
+  for (const e of flow.edges) (outgoing.get(e.start_node_id) as FlowEdge[]).push(e);
+  for (const node of flow.nodes) {
+    const outs = outgoing.get(node.id) as FlowEdge[];
+    const hasCareLlmEdge = outs.some(
+      (e) => e.condition.type === "llm" && (e.target as { type: string }).type === "assistant",
+    );
+    let sawLlm = false;
+    let sawDefault = false;
+    for (const e of outs) {
+      if (e.condition.type === "expression") {
+        if (sawLlm || sawDefault) {
+          errors.push(`edge ${e.id}: expression edges must be declared before LLM and default edges`);
+        }
+      } else if (e.condition.type === "llm") {
+        if (sawDefault) {
+          errors.push(`edge ${e.id}: LLM edges must be declared before default edges`);
+        }
+        if (!sawLlm && hasCareLlmEdge && (e.target as { type: string }).type !== "assistant") {
+          errors.push(`edge ${e.id}: the care-desk LLM edge must be declared before every other LLM edge`);
+        }
+        sawLlm = true;
+      } else {
+        sawDefault = true;
+      }
+    }
+  }
+  return errors;
+}
+
 // Spec 15: the live API rejects saving an MCP-server extra_meta key that is
 // reserved — the observed failure was
 // `400 extra_meta key 'telnyx_conversation_id' is reserved and cannot be set.
@@ -293,6 +340,8 @@ function main(): void {
   const problems = [
     ...validateConversationFlow(mainFlow),
     ...validateConversationFlow(careFlow),
+    ...validateEdgeOrder(mainFlow),
+    ...validateEdgeOrder(careFlow),
     ...validateExtraMetaKeys(mcpServerPayload().extra_meta),
     ...validateToolScoping(MAIN_ALLOWED_TOOLS, CARE_ALLOWED_TOOLS),
   ];
