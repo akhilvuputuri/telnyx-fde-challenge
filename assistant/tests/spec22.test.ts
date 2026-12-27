@@ -25,9 +25,11 @@ test("the goodbye edges demand the caller's own farewell, and share one conditio
   const goodbyeEdges = buildEdges(CARE_ASSISTANT_ID_PLACEHOLDER).filter(
     (e) => e.target.type === "node" && e.target.node_id === N.goodbye,
   );
-  // intent, faq, service and reschedule all route to goodbye; the escalate
-  // node is gone (spec 27: those callers are handed to the care assistant).
-  assert.equal(goodbyeEdges.length, 4);
+  // intent, faq, verify, verify_other, service and reschedule all route to
+  // goodbye; the escalate node is gone (spec 27: those callers are handed to
+  // the care assistant), and the two verification steps gained their exits in
+  // spec 38.
+  assert.equal(goodbyeEdges.length, 6);
   const prompts = goodbyeEdges.map((e) => {
     assert.equal(e.condition.type, "llm", `${e.id} must be an llm edge`);
     return e.condition.type === "llm" ? e.condition.prompt : "";
