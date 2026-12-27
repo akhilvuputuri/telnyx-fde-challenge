@@ -5,8 +5,8 @@
 // said what to announce. Wording B went live and was worse on chat (15/16,
 // then 13/16): the shared instruction named a tool chat does not have, so
 // the model called a tool named "None" or invented slot ids. The shared rule
-// now names no tool or routing option; the call-only half lives in the
-// hand-over edges' prompt, which only calls see.
+// now names no tool or routing option and ends with "and nothing else"; the
+// call-only half lives in the hand-over edges' prompt, which only calls see.
 
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -20,7 +20,7 @@ function rescheduleInstructions(): string {
   return node.instructions;
 }
 
-test("the main rule ends at the one-sentence rule and names no tool or routing option", () => {
+test("the main rule ends with and nothing else and names no tool or routing option", () => {
   assert.ok(
     BASE_INSTRUCTIONS.includes(MAIN_PROMISE_RULE),
     "the main instructions carry the promise rule",
@@ -29,15 +29,13 @@ test("the main rule ends at the one-sentence rule and names no tool or routing o
   assert.match(MAIN_PROMISE_RULE, /In every step/);
   assert.match(MAIN_PROMISE_RULE, /when the caller asks for a ticket, a complaint, a human, or a callback/);
   assert.match(MAIN_PROMISE_RULE, /one short sentence that says you are passing them to the care desk/);
-  assert.match(MAIN_PROMISE_RULE, /with no question, no offer and no other option/);
-  // Wording B named a tool chat does not have and was live and worse on chat;
-  // the rule names no tool, routing option, or other route to the care desk,
-  // and it ends at "no other option." with nothing after it.
+  // Spec 35: the measured ending — it cut the questions on the hand-over
+  // reply from 4 of 20 to 0 of 40 on chat-API copies of the live assistant.
+  assert.match(MAIN_PROMISE_RULE, /and nothing else: no question, no offer, no other option\.$/);
+  // The rule names no tool, routing option, or other route to the care desk,
+  // and never says the hand-over happens by itself.
   assert.doesNotMatch(MAIN_PROMISE_RULE, /transition tool|routing option|parcel or booking|reach the care desk/i);
-  assert.ok(
-    MAIN_PROMISE_RULE.trimEnd().endsWith("no other option."),
-    "the rule ends at the one-sentence rule",
-  );
+  assert.doesNotMatch(MAIN_PROMISE_RULE, /by itself/i);
 });
 
 test("n_reschedule agrees with the main rule and names no tool or routing option", () => {
@@ -45,10 +43,15 @@ test("n_reschedule agrees with the main rule and names no tool or routing option
   assert.match(text, /If the caller then asks for a ticket, a complaint, a human or a callback, reply with only the one short sentence/);
   assert.match(
     text,
-    /you are passing them to the care desk, with no question, no offer and no other option\./,
+    /you are passing them to the care desk, and nothing else: no question, no offer, no other option\.$/,
   );
   assert.doesNotMatch(text, /transition tool|routing option|parcel or booking|reach the care desk/i);
-  assert.doesNotMatch(text, /by itself|nothing else/i);
+  assert.doesNotMatch(text, /by itself/i);
+  // The hand-over sentence is the last one in the node.
+  assert.ok(
+    text.trimEnd().endsWith("and nothing else: no question, no offer, no other option."),
+    "n_reschedule ends with the hand-over rule",
+  );
   // The offer for the caller who has not asked for anything stays (spec 29).
   assert.match(text, /say so and offer to pass the caller to the care desk instead/);
   // The booking flow is unchanged.
@@ -91,13 +94,14 @@ function careNodeText(id: string): string {
   return node.instructions;
 }
 
-test("the care desk step makes the ticket at once, nothing else needed", () => {
+test("the care desk step makes the ticket the very next action", () => {
   const text = careNodeText(CARE_NODES.care);
-  assert.match(text, /Once the caller has described a problem, call create_escalation_ticket at once/);
-  assert.match(text, /A ticket needs only a reason and a one-line problem, nothing else\./);
-  // The tool has no tracking number field, and the step no longer talks about
-  // tracking numbers at all.
-  assert.doesNotMatch(text, /tracking/i);
+  assert.match(
+    text,
+    /Once the caller has described a problem, your very next action is create_escalation_ticket with a short reason and the one-line problem, before any question or lookup\./,
+  );
+  // The tool has no tracking number field, so the step says not to ask for one.
+  assert.match(text, /A ticket has no tracking number, so do not ask for one\./);
 });
 
 test("the care desk rules: automated assistant, never human, the ask-for-a-person script", () => {
@@ -106,9 +110,9 @@ test("the care desk rules: automated assistant, never human, the ask-for-a-perso
   assert.match(CARE_INSTRUCTIONS, /never say or imply that you are a person, or that you are helping the caller personally/);
   assert.match(CARE_INSTRUCTIONS, /a ticket puts the problem in front of a colleague/);
   assert.match(CARE_INSTRUCTIONS, /then asked what the problem is/);
-  // The lookup is only for a parcel the caller already named.
-  assert.match(CARE_INSTRUCTIONS, /get_parcel_status/);
-  assert.match(CARE_INSTRUCTIONS, /only for a parcel the caller already named/);
+  // The lookup is only for a caller who asks where a parcel is and has named
+  // it; a complaint or damage gets a ticket, not a lookup (spec 35).
+  assert.match(CARE_INSTRUCTIONS, /get_parcel_status is only for a caller who asks where a parcel is and has already named it; a complaint or damage needs a ticket, not a lookup/);
 });
 
 // ---- scenario 14 (spec 33, point 5) ----
