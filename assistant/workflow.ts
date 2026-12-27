@@ -1,10 +1,12 @@
-// The hotline's conversation workflow: nodes and edges as code, built with
-// small typed helpers that mirror the Assistants API `conversation_flow`
-// schema. `validate.ts` checks the graph offline before any deploy.
+// The hotline's conversation workflows: two graphs, both built with small
+// typed helpers that mirror the Assistants API `conversation_flow` schema.
+// `validate.ts` checks them offline before any deploy.
 //
-// Node ids are stable (n_*); edge ids are stable (e_<from>_<to>_<kind>).
-// Edges are declared per source node, conditions first (Telnyx evaluates
-// variable-comparison edges in declaration order and defaults last).
+// Node ids are stable (n_* in the main flow, c_* in the care assistant's);
+// edge ids are stable (e_<from>_<to>_<kind>). Edges are declared per source
+// node, conditions first (Telnyx evaluates variable-comparison edges in
+// declaration order and defaults last). Some main-flow edges target another
+// assistant instead of a node: the hand-over to the care assistant (spec 27).
 
 import { COMPANY_FACTS, companyFactsSentence } from "./facts.ts";
 
