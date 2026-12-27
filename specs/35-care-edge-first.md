@@ -54,3 +54,22 @@ accepts a tool result with reason not_reschedulable.
 8. Replace "chat rounds: TO BE ADDED" with the numbers above, and "voice retest: TO BE ADDED" with "The voice retest has not been done yet."
    Root README known limits and test descriptions: the current numbers, 47 of 48 after spec 35, and that the hand-over was tested by voice once
    before the fix (one of two calls handed over) and not since. Update test counts by running the suites.
+
+## Voice retest, 27 December 2026 (docs only)
+
+The same two recorded calls as before the fix, over the browser (`phone_call` channel), with specs 33 to 35 live:
+
+| Call | Before | After |
+|---|---|---|
+| Person first, then a crushed parcel | reached the care desk, no ticket, "help you personally" | care desk, said it is not a person, ticket on the turn the damage was described, refused to book a window |
+| Ticket instead of a window, mid-booking | announced and stayed, no ticket | care desk, ticket on that turn |
+
+Both ended by themselves. Two calls is a check, not a rate. Seen in the same calls: 7.5 and 8.2 s from the end of the caller's request until the
+care desk spoke, and 8.4 s when it made the ticket on the next turn; `create_escalation_ticket` itself took 0.6 and 1.5 s in the backend logs.
+The retest was delayed by a real Telnyx API outage: our watchdog's deep check was down from 11:07:59 to 11:24:32 UTC (http_503) after a 41 s
+one at 11:05:55, while Telnyx's status page said "All Systems Operational" when read at about 11:09. The balance and assistants APIs also returned
+503. The other three checks stayed up: the edge function itself answered.
+9. `docs/debugging-story.md`: replace "The voice retest has not been done yet." with the table and the caveats; add a short entry "The outage the
+   watchdog saw first" with the facts above and no claim that the watchdog alerted anyone (no alert destination is configured).
+   Root README known limits and stretch goal table, `docs/demo-script.md` and `docs/platform-notes.md`: hand-over confirmed on two browser voice calls,
+   the 8 s silence as a known limit, no call over a phone number yet. The outage can be a line in the demo script's watchdog part.
