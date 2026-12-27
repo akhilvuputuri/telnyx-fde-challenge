@@ -146,6 +146,7 @@ export interface FakeDeps extends HotlineDeps {
   deliverSessionAlarm(conversationId: string): Promise<void>;
   sessionState(conversationId: string): SessionState | null;
   putSessionState(conversationId: string, state: SessionState): Promise<void>;
+  caseBucket: FakeCaseBucket; // the same bucket the real actor sees
   caseObject(key: string): string | null;
   caseFilePuts(): { key: string; body: string }[]; // each put, in order
   failCaseFilePuts(n: number): void; // make the next n puts reject
@@ -391,6 +392,7 @@ export function makeFakeDeps(opts: FakeDepsOptions = {}): FakeDeps {
     recordCalls: (): MetricSample[][] => calls.map((c) => c.map((s) => ({ ...s }))),
 
     // Spec 26 (case files): the CallSession alarm and the bucket contents.
+    caseBucket,
     sessionAlarmAt: (conversationId: string): number | null => {
       const entry = sessions.get(conversationId);
       return entry === undefined ? null : entry.host.alarmAt;

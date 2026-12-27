@@ -6,6 +6,7 @@
 //  GET  /health/deep        KV + actor + in-process MCP tools/list, 200/503
 //  GET  /metrics.json       aggregates from the Metrics actor, no auth,
 //                           Cache-Control: no-store (503 when the actor fails)
+//  GET  /cases/<ticket_id>  a stored case file, bearer auth (spec 26)
 //  POST /webhook/variables  the assistant's dynamic-variables webhook
 //  POST /mcp                stateless Streamable HTTP MCP (JSON responses);
 //                           other methods on /mcp answer 405
@@ -21,6 +22,7 @@ import { checkBearer } from "./auth.ts";
 import { MCP_TOKEN_ENV, TELNYX_PUBLIC_KEY_ENV } from "./auth.ts";
 import { deepHealth } from "./health.ts";
 import { handleMcpPost } from "./mcp.ts";
+import { handleCaseGet } from "./cases.ts";
 import { handleVariablesWebhook } from "./webhook.ts";
 import { makeDeps } from "./deps.ts";
 import { MetricsRecorder, recordMetrics } from "./metrics.ts";
@@ -104,6 +106,22 @@ export default {
         // never awaited: recording cannot delay or fail the response.
         recordMetrics(deps.metrics, metrics.snapshot(), requestId, deps.now());
         return response;
+      }
+
+      if (path === "/cases" || path.startsWith("/cases/")) {
+        if (method !== "GET") return respond(405, { error: "method not allowed" });
+        // Same bearer token as /mcp, same constant-time check.
+        const auth = checkBearer(
+          req.headers.get("authorization"),
+          process.env[MCP_TOKEN_ENV],
+        );
+        const outcome = await handleCaseGet(
+          path.slice("/cases/".length),
+          auth,
+          env,
+          requestId,
+        );
+        return respond(outcome.status, outcome.body, { outcome: outcome.reason });
       }
 
       if (path === "/mcp") {
