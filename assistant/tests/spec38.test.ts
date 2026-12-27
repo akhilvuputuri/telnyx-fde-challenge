@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 
 import { CARE_ASSISTANT_ID_PLACEHOLDER } from "../config.ts";
 import { buildConversationFlow, N, type ConversationFlow } from "../workflow.ts";
-import { validateConversationFlow, validateEdgeOrder } from "../validate.ts";
+import { validateConversationFlow, validateEdgeOrder, validatePromptExits } from "../validate.ts";
 
 const flow = buildConversationFlow("<shared-tool-id>", CARE_ASSISTANT_ID_PLACEHOLDER);
 const edgesById = new Map(flow.edges.map((e) => [e.id, e]));
@@ -53,4 +53,40 @@ test("the main graph is 11 nodes / 39 edges and validates clean", () => {
   assert.equal(flow.edges.length, 39, "39 edges");
   assert.deepEqual(validateConversationFlow(flow), []);
   assert.deepEqual(validateEdgeOrder(flow), []);
+  assert.deepEqual(validatePromptExits(flow), []);
+});
+
+// ---- the exits rule: removing a required exit must name the node ----
+
+test("removing the care edge fails validatePromptExits with the node named", () => {
+  const copy: ConversationFlow = {
+    ...flow,
+    edges: flow.edges.filter((e) => e.id !== "e_service_care"),
+  };
+  const errors = validatePromptExits(copy);
+  assert.equal(errors.length, 1, JSON.stringify(errors));
+  assert.match(errors[0]!, /prompt node n_service/);
+  assert.match(errors[0]!, /no LLM edge to the care assistant/);
+});
+
+test("removing the goodbye edge fails validatePromptExits with the node named", () => {
+  const copy: ConversationFlow = {
+    ...flow,
+    edges: flow.edges.filter((e) => e.id !== "e_service_goodbye"),
+  };
+  const errors = validatePromptExits(copy);
+  assert.equal(errors.length, 1, JSON.stringify(errors));
+  assert.match(errors[0]!, /prompt node n_service/);
+  assert.match(errors[0]!, /no LLM edge to n_goodbye/);
+});
+
+test("removing the route to verification fails validatePromptExits with the node named", () => {
+  const copy: ConversationFlow = {
+    ...flow,
+    edges: flow.edges.filter((e) => e.id !== "e_service_verify_other"),
+  };
+  const errors = validatePromptExits(copy);
+  assert.equal(errors.length, 1, JSON.stringify(errors));
+  assert.match(errors[0]!, /prompt node n_service/);
+  assert.match(errors[0]!, /no edge to n_verify or n_verify_other/);
 });

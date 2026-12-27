@@ -32,6 +32,10 @@
 //      node), then default edges last (spec 35). On chat every LLM edge is
 //      judged and the first true one in declaration order wins, so a
 //      later-declared sibling edge steals the transition from the hand-over.
+//  13. every prompt node of the main graph has its exits (spec 38): an LLM
+//      edge to the care assistant, an LLM edge to n_goodbye, and a way to
+//      reach verification of a parcel — an edge to n_verify or
+//      n_verify_other, unless the node is one of those two.
 
 import { pathToFileURL } from "node:url";
 import {
@@ -41,6 +45,7 @@ import {
   type FlowEdge,
   type FlowNode,
   type PromptNode,
+  N,
   isKnownVariable,
 } from "./workflow.ts";
 import {
@@ -278,6 +283,45 @@ export function validateEdgeOrder(flow: ConversationFlow): string[] {
   return errors;
 }
 
+// Spec 38: every prompt node of the main graph must have its three exits,
+// so the next step cannot be added without a way out. The gap was found by
+// reading buildEdges(): n_verify and n_verify_other had no edge to
+// n_goodbye, so a caller who declined after a failed verification heard a
+// goodbye but the call never reached it. The care edge's declaration order
+// is enforced by validateEdgeOrder above, which stays; this rule enforces
+// that each exit exists. The rule names the node and the missing exit.
+export function validatePromptExits(flow: ConversationFlow): string[] {
+  const errors: string[] = [];
+  // The rule is for the main graph: its nodes are named n_*.
+  if (!flow.nodes.some((n) => n.id === N.goodbye)) return errors;
+  const outgoing = new Map<string, FlowEdge[]>();
+  for (const node of flow.nodes) outgoing.set(node.id, []);
+  for (const e of flow.edges) (outgoing.get(e.start_node_id) as FlowEdge[]).push(e);
+  for (const node of flow.nodes) {
+    if (node.type !== "prompt") continue;
+    const outs = outgoing.get(node.id) as FlowEdge[];
+    const toNode = (e: FlowEdge): string | null =>
+      e.target.type === "node" ? e.target.node_id : null;
+    if (!outs.some((e) => e.condition.type === "llm" && e.target.type === "assistant")) {
+      errors.push(`prompt node ${node.id}: no LLM edge to the care assistant`);
+    }
+    if (!outs.some((e) => e.condition.type === "llm" && toNode(e) === N.goodbye)) {
+      errors.push(`prompt node ${node.id}: no LLM edge to ${N.goodbye}`);
+    }
+    if (node.id !== N.verify && node.id !== N.verify_other) {
+      const reachesVerification = outs.some(
+        (e) => toNode(e) === N.verify || toNode(e) === N.verify_other,
+      );
+      if (!reachesVerification) {
+        errors.push(
+          `prompt node ${node.id}: no edge to ${N.verify} or ${N.verify_other}`,
+        );
+      }
+    }
+  }
+  return errors;
+}
+
 // Spec 15: the live API rejects saving an MCP-server extra_meta key that is
 // reserved — the observed failure was
 // `400 extra_meta key 'telnyx_conversation_id' is reserved and cannot be set.
@@ -342,6 +386,7 @@ function main(): void {
     ...validateConversationFlow(careFlow),
     ...validateEdgeOrder(mainFlow),
     ...validateEdgeOrder(careFlow),
+    ...validatePromptExits(mainFlow),
     ...validateExtraMetaKeys(mcpServerPayload().extra_meta),
     ...validateToolScoping(MAIN_ALLOWED_TOOLS, CARE_ALLOWED_TOOLS),
   ];
