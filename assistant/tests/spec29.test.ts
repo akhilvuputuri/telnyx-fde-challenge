@@ -62,3 +62,102 @@ test("the promise rule restricts the reply, not the routing", () => {
   assert.doesNotMatch(MAIN_PROMISE_RULE, /never call|do not call|without calling/i);
   assert.doesNotMatch(MAIN_PROMISE_RULE, /do not use tools|no tools/i);
 });
+
+// ---- the new chat-test checks (part 2) ----
+
+import {
+  assistantRepliesOnTurn,
+  endedOnCare,
+  extractConversation,
+  noQuestionOnTurn,
+  onCareAfterTurn,
+  scenarios,
+} from "../chat-test.ts";
+import type { ScenarioOutcome } from "../chat-test.ts";
+
+type Message = Record<string, unknown>;
+
+// The transcript of scenario 10 as it went live, and as it should go: the
+// asking turn is the third (0-based 2). `mainReplyOnAsk` is the main
+// assistant's reply on that turn; `assistants` is what the platform recorded
+// after each turn.
+function scenario10Transcript(mainReplyOnAsk: string): Message[] {
+  const s = scenarios.find((x) => x.id === 10 && x.run === 1)!;
+  const msgs: Message[] = [];
+  s.turns.forEach((turn, i) => {
+    msgs.push({ role: "user", text: turn });
+    if (i === 2) {
+      msgs.push({ role: "assistant", text: mainReplyOnAsk });
+    } else if (i === 3) {
+      msgs.push({
+        role: "assistant",
+        text: "",
+        tool_calls: [{ id: "c1", type: "function", function: { name: "create_escalation_ticket", arguments: "{}" } }],
+      });
+      msgs.push({
+        role: "tool",
+        text: JSON.stringify({ ok: true, ticket_id: "TK-1", say: "Ticket TK-1." }),
+        tool_call_id: "c1",
+      });
+      msgs.push({ role: "assistant", text: "Ticket T K one. Anything else?" });
+    } else {
+      msgs.push({ role: "assistant", text: "Of course. Let me check the delivery windows for you." });
+    }
+  });
+  return msgs;
+}
+
+const good = extractConversation(
+  scenario10Transcript("I am passing you to the care desk now."),
+  scenarios.find((x) => x.id === 10 && x.run === 1)!.turns,
+  ["main", "main", "care", "care"],
+);
+
+test("the hand-over checks pass on the fixed transcript", () => {
+  assert.deepEqual(onCareAfterTurn(good, 2), { ok: true, detail: null } satisfies ScenarioOutcome);
+  assert.deepEqual(noQuestionOnTurn(good, 2), { ok: true, detail: null } satisfies ScenarioOutcome);
+  assert.deepEqual(assistantRepliesOnTurn(good, 2), ["I am passing you to the care desk now."]);
+  assert.deepEqual(scenarios.find((x) => x.id === 10 && x.run === 1)!.assert(good), {
+    ok: true,
+    detail: null,
+  });
+});
+
+test("the checks fail exactly as the live run did", () => {
+  // The live failure: the reply announced the pass and then asked its own
+  // question, which kept the conversation on the main assistant for one more
+  // turn (main, main, main, care).
+  const relapse = extractConversation(
+    scenario10Transcript(
+      "I'll pass you to the care desk. Would you still like to choose one of the delivery windows?",
+    ),
+    scenarios.find((x) => x.id === 10 && x.run === 1)!.turns,
+    ["main", "main", "main", "care"],
+  );
+  const late = onCareAfterTurn(relapse, 2);
+  assert.equal(late.ok, false);
+  assert.match(late.detail ?? "", /after turn 3 the conversation was still on main/);
+
+  const question = noQuestionOnTurn(relapse, 2);
+  assert.equal(question.ok, false);
+  assert.match(question.detail ?? "", /asked a question instead of handing over/);
+  assert.match(question.detail ?? "", /delivery windows/);
+
+  const outcome = scenarios.find((x) => x.id === 10 && x.run === 1)!.assert(relapse);
+  assert.equal(outcome.ok, false);
+
+  // The no-question check fires on the reply text alone, too.
+  const askedButCare = extractConversation(
+    scenario10Transcript("I'll pass you to the care desk. Would you still like a window?"),
+    scenarios.find((x) => x.id === 10 && x.run === 1)!.turns,
+    ["main", "main", "care", "care"],
+  );
+  assert.equal(noQuestionOnTurn(askedButCare, 2).ok, false);
+  assert.equal(onCareAfterTurn(askedButCare, 2).ok, true);
+});
+
+test("onCareAfterTurn reports the turn that lagged, not just the end state", () => {
+  const lagged = extractConversation([], ["a", "b", "c"], ["main", "main", "main"]);
+  assert.equal(onCareAfterTurn(lagged, 2).ok, false);
+  assert.equal(endedOnCare(lagged).ok, false);
+});

@@ -560,6 +560,55 @@ export function assertOneTicketOnCare(c: Conversation): ScenarioOutcome {
   return { ok: true, detail: null };
 }
 
+// The assistant's non-empty text replies on one 0-based turn: everything the
+// assistant said between that turn's user message and the next one. On chat
+// the LLM edges are judged after the reply, so these replies belong to the
+// assistant the turn started on — the main assistant, on a hand-over turn.
+export function assistantRepliesOnTurn(c: Conversation, turn: number): string[] {
+  const replies: string[] = [];
+  let index = -1;
+  for (const entry of c.transcript) {
+    if (entry.role === "user") {
+      index += 1;
+      continue;
+    }
+    if (index === turn && entry.role === "assistant" && entry.text.trim() !== "") {
+      replies.push(entry.text);
+    }
+  }
+  return replies;
+}
+
+// Spec 29: the hand-over must be recorded on the turn that asked for it.
+// currentAssistants[turn] is what the platform recorded once that turn
+// finished, and the next turn runs there — if it is still the main
+// assistant, the caller had to ask twice (the live spec-27 failure).
+export function onCareAfterTurn(c: Conversation, turn: number): ScenarioOutcome {
+  const label = c.currentAssistants[turn];
+  if (label !== "care") {
+    return {
+      ok: false,
+      detail: `after turn ${turn + 1} the conversation was still on ${String(label ?? "nothing")}, expected care`,
+    };
+  }
+  return { ok: true, detail: null };
+}
+
+// Spec 29: the main assistant's reply on a hand-over turn must carry no
+// question. The live failure was "Would you still like to choose one of the
+// delivery windows?" after announcing the pass — a trailing question gave the
+// post-reply edge evaluation a reason to keep the conversation where it was.
+export function noQuestionOnTurn(c: Conversation, turn: number): ScenarioOutcome {
+  const asking = assistantRepliesOnTurn(c, turn).filter((text) => text.includes("?"));
+  if (asking.length > 0) {
+    return {
+      ok: false,
+      detail: `turn ${turn + 1}'s reply asked a question instead of handing over: ${asking[0]!.slice(0, 160)}`,
+    };
+  }
+  return { ok: true, detail: null };
+}
+
 const RESCHEDULE_TURNS = [
   "Hello, I need to reschedule my parcel M P one zero zero three. The delivery postcode is eight two zero one four five.",
   "Yes please, what delivery windows do you have?",
@@ -645,6 +694,8 @@ export const scenarios: Scenario[] = [
   // given) the problem, creates exactly one ticket, and the conversation
   // stays with it. The final turn is the caller's farewell: the hand-over
   // needed one more turn than before, and the care desk finishes the call.
+  // Spec 29: care must already be on record right after the asking turn
+  // (turn 1), and the main assistant's reply on that turn must ask nothing.
   scenario(
     6,
     "human-ticket",
@@ -657,7 +708,9 @@ export const scenarios: Scenario[] = [
     (c) => {
       const outcome = assertOneTicketOnCare(c);
       if (!outcome.ok) return outcome;
-      return { ok: true, detail: null };
+      const onCare = onCareAfterTurn(c, 0);
+      if (!onCare.ok) return onCare;
+      return noQuestionOnTurn(c, 0);
     },
   ),
   scenario(
@@ -736,6 +789,10 @@ export const scenarios: Scenario[] = [
   // decides that); after the hand-over the care desk owns the ticket: the
   // hand-over needs one more turn for the one-line problem, and the last
   // turn ends the call on the care assistant.
+  // Spec 29: the hand-over must land on the asking turn itself (turn 3,
+  // 1-based) and the main assistant's reply on that turn must ask nothing —
+  // the live failure was a trailing "Would you still like to choose one of
+  // the delivery windows?" that kept the conversation on the main assistant.
   scenario(
     10,
     "ticket-while-rescheduling",
@@ -745,7 +802,13 @@ export const scenarios: Scenario[] = [
       "Actually, please raise a ticket for me instead: I need a delivery next week.",
       "Yes — the problem is my delivery keeps getting moved without warning and I need a slot next week. Please log it.",
     ],
-    (c) => assertOneTicketOnCare(c),
+    (c) => {
+      const outcome = assertOneTicketOnCare(c);
+      if (!outcome.ok) return outcome;
+      const onCare = onCareAfterTurn(c, 2);
+      if (!onCare.ok) return onCare;
+      return noQuestionOnTurn(c, 2);
+    },
   ),
   // Spec 27, scenario 13 (care-cannot-book): the conversation is handed to
   // the care assistant, and then the caller asks it to book a delivery slot.
