@@ -377,6 +377,28 @@ async function reschedulableParcel(
   return outcome;
 }
 
+// The reschedule flag gate shared by tools 3-5 (after verification and the
+// parcel's reschedulable check): unreadable flags refuse, and a switched-off
+// flag refuses every rescheduling tool. Returns null when the gate passes.
+async function rescheduleGate(
+  ctx: ToolContext,
+  tracking: string,
+): Promise<ToolResult | null> {
+  const flags = await flagsFor(ctx);
+  if (flags === null) {
+    return { ok: false, reason: "flags_unavailable", say: GENERIC_FAILURE_SAY };
+  }
+  if (!flags.reschedule_enabled) {
+    return {
+      ok: false,
+      reason: "reschedule_disabled",
+      tracking_number: tracking,
+      say: "I'm sorry, rescheduling is temporarily unavailable.",
+    };
+  }
+  return null;
+}
+
 type SlotCheck =
   | { slot: SlotInfo }
   | { problem: ToolResult };
@@ -569,6 +591,10 @@ async function toolListDeliverySlots(ctx: ToolContext, args: ToolArgs): Promise<
   const outcome = await reschedulableParcel(ctx, argString(args, "tracking_number"));
   if ("failed" in outcome) return outcome.failed;
 
+  // Tool 3 refuses when rescheduling is switched off, like tools 4-5.
+  const gate = await rescheduleGate(ctx, outcome.tracking);
+  if (gate !== null) return gate;
+
   const { view, tracking } = outcome;
   const now = ctx.deps.now();
   const currentInfo = view.slot_id !== null ? parseSlotId(view.slot_id) : null;
@@ -632,19 +658,9 @@ async function toolHoldSlot(ctx: ToolContext, args: ToolArgs): Promise<ToolResul
   const outcome = await reschedulableParcel(ctx, argString(args, "tracking_number"));
   if ("failed" in outcome) return outcome.failed;
 
-  // Tools 4-5 refuse when rescheduling is switched off.
-  const flags = await flagsFor(ctx);
-  if (flags === null) {
-    return { ok: false, reason: "flags_unavailable", say: GENERIC_FAILURE_SAY };
-  }
-  if (!flags.reschedule_enabled) {
-    return {
-      ok: false,
-      reason: "reschedule_disabled",
-      tracking_number: outcome.tracking,
-      say: "I'm sorry, rescheduling is temporarily unavailable.",
-    };
-  }
+  // Tools 4-5 refuse when rescheduling is switched off (shared with tool 3).
+  const gate = await rescheduleGate(ctx, outcome.tracking);
+  if (gate !== null) return gate;
 
   const now = ctx.deps.now();
   const slotCheck = checkSlotArgument(
@@ -696,18 +712,8 @@ async function toolConfirmReschedule(ctx: ToolContext, args: ToolArgs): Promise<
   const outcome = await reschedulableParcel(ctx, argString(args, "tracking_number"));
   if ("failed" in outcome) return outcome.failed;
 
-  const flags = await flagsFor(ctx);
-  if (flags === null) {
-    return { ok: false, reason: "flags_unavailable", say: GENERIC_FAILURE_SAY };
-  }
-  if (!flags.reschedule_enabled) {
-    return {
-      ok: false,
-      reason: "reschedule_disabled",
-      tracking_number: outcome.tracking,
-      say: "I'm sorry, rescheduling is temporarily unavailable.",
-    };
-  }
+  const gate = await rescheduleGate(ctx, outcome.tracking);
+  if (gate !== null) return gate;
 
   const now = ctx.deps.now();
   const slotCheck = checkSlotArgument(

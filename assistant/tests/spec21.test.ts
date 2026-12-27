@@ -1,0 +1,112 @@
+// Spec 21 tests (assistant side): the shared isHuman condition covers
+// asking for a ticket, a complaint, a callback or a person; the reschedule
+// node says when a tool reports rescheduling unavailable and offers a
+// ticket instead; and chat-test scenario 10 pivots from rescheduling to
+// exactly one ticket.
+
+import test from "node:test";
+import assert from "node:assert/strict";
+
+import { buildEdges, buildNodes, N } from "../workflow.ts";
+import { scenarios, extractConversation } from "../chat-test.ts";
+import type { ScenarioOutcome } from "../chat-test.ts";
+
+type Message = Record<string, unknown>;
+
+const isHumanEdges = buildEdges().filter(
+  (e) => e.condition.type === "llm" && e.condition.prompt.includes("asked to speak with a human"),
+);
+
+test("the shared isHuman condition covers ticket, complaint, callback and person", () => {
+  assert.ok(isHumanEdges.length >= 6, "every prompt node routes its human edge with isHuman");
+  for (const e of isHumanEdges) {
+    const prompt = e.condition.type === "llm" ? e.condition.prompt : "";
+    assert.match(prompt, /person/i);
+    assert.match(prompt, /ticket/i);
+    assert.match(prompt, /complaint/i);
+    assert.match(prompt, /callback/i);
+  }
+});
+
+test("the reschedule node says when a tool reports rescheduling unavailable and offers a ticket", () => {
+  const nodes = new Map(buildNodes("tool-<shared>").map((n) => [n.id, n]));
+  const reschedule = nodes.get(N.reschedule)!;
+  assert.equal(reschedule.type, "prompt");
+  const text = reschedule.type === "prompt" ? reschedule.instructions : "";
+  assert.match(text, /says rescheduling is unavailable/);
+  assert.match(text, /offer to raise a ticket/);
+  // The node keeps its tool guidance; no forbidding instructions were added.
+  assert.match(text, /[Cc]all list_delivery_slots/);
+  assert.doesNotMatch(text, /do not call|never call|without calling/i);
+});
+
+// The scenario-10 fixture: user turns plus ticket results, sniffed by shape.
+function ticketsTranscript(ids: string[], ok = true): Message[] {
+  const turns = scenarios.find((s) => s.id === 10)!.turns;
+  const msgs: Message[] = [];
+  turns.forEach((turn, i) => {
+    msgs.push({ role: "user", text: turn });
+    if (i < ids.length) {
+      msgs.push({ role: "assistant", text: `One moment. (${i + 1})` });
+      msgs.push({
+        role: "tool",
+        text: JSON.stringify({
+          ok,
+          ticket_id: ids[i]!,
+          created: true,
+          escalation_reason: "caller asked",
+          summary: "needs a delivery next week",
+          say: `Ticket ${ids[i]}.`,
+        }),
+      });
+    } else {
+      msgs.push({ role: "assistant", text: `Reply ${i + 1}.` });
+    }
+  });
+  return msgs;
+}
+
+const scenario10 = scenarios.find((s) => s.id === 10);
+
+test("scenario 10 verifies MP1003 / 820145 and pivots with the prescribed sentence", () => {
+  assert.ok(scenario10 !== undefined, "scenario 10 exists");
+  assert.equal(scenario10!.name, "ticket-while-rescheduling");
+  assert.ok(scenario10!.turns.some((t) => t.includes("M P one zero zero three")));
+  assert.ok(scenario10!.turns.some((t) => t.includes("eight two zero one four five")));
+  assert.ok(
+    scenario10!.turns.some((t) =>
+      t.includes("Actually, please raise a ticket for me instead: I need a delivery next week."),
+    ),
+  );
+});
+
+test("scenario 10 passes on one ok ticket and fails otherwise", () => {
+  const passing: ScenarioOutcome = scenario10!.assert(
+    extractConversation(ticketsTranscript(["TK-8801"]), scenario10!.turns),
+  );
+  assert.deepEqual(passing, { ok: true, detail: null });
+
+  // Two different ticket ids must fail the scenario.
+  const twoIds = scenario10!.assert(
+    extractConversation(ticketsTranscript(["TK-8801", "TK-8802"]), scenario10!.turns),
+  );
+  assert.equal(twoIds.ok, false);
+  assert.match(twoIds.detail ?? "", /exactly one ticket/);
+
+  // A failed ticket call must fail too.
+  const failed = scenario10!.assert(
+    extractConversation(ticketsTranscript(["TK-8801"], false), scenario10!.turns),
+  );
+  assert.equal(failed.ok, false);
+  assert.match(failed.detail ?? "", /failed/);
+
+  // No ticket call at all must fail.
+  const none = scenario10!.assert(
+    extractConversation(
+      scenario10!.turns.map((t, i) => ({ role: "assistant", text: `Reply ${i + 1}.` })),
+      scenario10!.turns,
+    ),
+  );
+  assert.equal(none.ok, false);
+  assert.match(none.detail ?? "", /never called/);
+});

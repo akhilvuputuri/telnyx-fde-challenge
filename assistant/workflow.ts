@@ -223,7 +223,8 @@ export function buildNodes(hangupSharedToolId: string): FlowNode[] {
         "When they choose one, call hold_slot with the tracking number and that slot's id, read the chosen window back " +
         "to the caller, and ask for an explicit yes: only a clear yes books it. After the caller says yes, " +
         "call confirm_reschedule with the tracking number and the slot id, and report exactly what the tool returned. " +
-        "If any tool reports a problem, say what it said; never invent a booking.",
+        "When a tool says rescheduling is unavailable, say so and offer to raise a ticket for the caller instead. " +
+        "If any tool reports another problem, say what it said; never invent a booking.",
     ),
     speak(
       N.resched_off,
@@ -251,7 +252,9 @@ export function buildNodes(hangupSharedToolId: string): FlowNode[] {
 }
 
 export function buildEdges(): FlowEdge[] {
-  const isHuman = "The caller has asked to speak with a human.";
+  const isHuman =
+    "The caller has asked to speak with a human — a person, an agent, a colleague or a supervisor — " +
+    "or asked to raise a ticket or make a complaint, or asked for a callback.";
   const isDone = "The caller is ending the conversation or has nothing further.";
   return [
     // -- notice (speak): default advance --

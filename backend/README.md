@@ -80,8 +80,9 @@ usable `telnyx_*` value, else the usable `hotline_*` value (`mcp_request`
 lines log which one supplied the conversation id as `conversation_id_source`
 — `telnyx`, `hotline` or null). An unusable conversation id answers
 `no_conversation` and never touches a `CallSession`; a placeholder caller
-never reaches `CallerProfile`. Tools 4-5 refuse when the
-`reschedule_enabled` flag is off. State placement: parcels/slots/calls in
+never reaches `CallerProfile`. Tools 3-5 refuse when the
+`reschedule_enabled` flag is off (each after verification and the parcel's
+reschedulable check). State placement: parcels/slots/calls in
 per-entity actors (serialised read-modify-write, so the last slot place cannot
 be double-taken), caller counters in a `CallerProfile` actor, feature flags in
 KV key `flags/v1` (namespace `parcel-hotline-kv`), cached in memory 60 s. On

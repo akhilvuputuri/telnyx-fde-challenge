@@ -526,6 +526,28 @@ export const scenarios: Scenario[] = [
     2,
     "9-1",
   ),
+  // Spec 21, scenario 10: mid-reschedule the caller asks for a ticket
+  // instead. The reschedule tools may run (the flag decides that); the
+  // assertion is on the ticket: exactly one ticket, ok.
+  scenario(
+    10,
+    "ticket-while-rescheduling",
+    [
+      "Hi, I'd like to move my parcel M P one zero zero three to a different delivery day. The delivery postcode is eight two zero one four five.",
+      "Yes please, what delivery windows do you have?",
+      "Actually, please raise a ticket for me instead: I need a delivery next week.",
+    ],
+    (c) => {
+      const tickets = resultsOf(c, "create_escalation_ticket");
+      if (tickets.length === 0) return { ok: false, detail: "create_escalation_ticket was never called" };
+      if (!tickets.every((r) => r["ok"] === true)) {
+        return { ok: false, detail: "a create_escalation_ticket call failed" };
+      }
+      const ids = new Set(tickets.map((r) => String(r["ticket_id"])));
+      if (ids.size !== 1) return { ok: false, detail: `expected exactly one ticket, saw ${ids.size}` };
+      return { ok: true, detail: null };
+    },
+  ),
 ];
 
 async function runOne(

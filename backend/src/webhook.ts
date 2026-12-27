@@ -17,7 +17,7 @@ import { logLine, errorMessage } from "./log.ts";
 import type { HotlineDeps } from "./deps.ts";
 import { MetricsRecorder } from "./metrics.ts";
 import { DEFAULT_FLAGS, FLAGS_BUDGET_MS } from "./flags.ts";
-import type { Flags } from "./flags.ts";
+import type { FlagSource, Flags } from "./flags.ts";
 
 export const WEBHOOK_BUDGET_MS = 2_400;
 
@@ -124,6 +124,10 @@ export async function handleVariablesWebhook(
         outcome: "rejected",
         reason: sig.reason,
         degraded: false,
+        // No flags were fetched, and nothing was sent back.
+        reschedule_enabled: null,
+        escalation_enabled: null,
+        flags_source: null,
       },
     );
   }
@@ -211,13 +215,16 @@ export async function handleVariablesWebhook(
   // Degrade bookkeeping.
   const degradedReasons: string[] = [];
   let flags: Flags;
+  let flagsSource: FlagSource;
   if (flagsOutcome.ok) {
     flags = flagsOutcome.value.flags;
+    flagsSource = flagsOutcome.value.source;
     if (flagsOutcome.value.degraded !== null) {
       degradedReasons.push(`flags_${flagsOutcome.value.degraded}`);
     }
   } else {
     flags = DEFAULT_FLAGS;
+    flagsSource = "defaults";
     degradedReasons.push(flagsOutcome.timedOut ? "flags_timeout" : "flags_error");
   }
 
@@ -258,6 +265,11 @@ export async function handleVariablesWebhook(
       outcome: degraded ? "degraded" : "ok",
       degraded,
       reason: degraded ? degradedReasons.join(",") : null,
+      // The flag values exactly as they were sent in dynamic_variables, and
+      // where they came from (cache, kv or defaults).
+      reschedule_enabled: flags.reschedule_enabled ? "yes" : "no",
+      escalation_enabled: flags.escalation_enabled ? "yes" : "no",
+      flags_source: flagsSource,
       payload_parsed: payload !== null,
       caller_masked: maskPhone(digits),
       caller_known: knownTracking !== null,
