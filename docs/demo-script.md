@@ -188,10 +188,10 @@ which proves the same thing and is what the page is for.
 
 > "That's the whole system: an assistant whose rules live in code, a backend whose
 > authorisation lives in stateful actors, and a watchdog with no stake in either.
-> The code was written by Telnyx-hosted GLM-5.3 through OpenCode from specs;
-> the specs, reviews, live testing and small corrections were done with Claude Code
-> directed by me. The known limits are in the README — the phone path is the big
-> one."
+> The code was written by Telnyx-hosted GLM-5.3 and GLM-5.3-Flash through OpenCode
+> from specs; the specs, reviews, live testing and small corrections were done with
+> Claude Code directed by me. The known limits are in the README — the phone path is
+> the big one."
 
 ## Fallback if the phone fails
 

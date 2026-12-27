@@ -183,9 +183,10 @@ test in the suite:
 
 **The assistants' model list differs from Inference's (422 on save).** Spec 27
 named `zai-org/GLM-5.3` for the care desk; saving that assistant to the live API
-answered `422` — the model is on Telnyx Inference (GLM-5.3-Flash, the model that
-wrote this repo, is even on the assistants' list) but not in the assistants'
-model list. The care assistant runs `zai-org/GLM-5.2`
+answered `422` — the model is on Telnyx Inference, where GLM-5.3 and
+GLM-5.3-Flash between them wrote this repo, but not in the assistants' model
+list. `GLM-5.3-Flash` is on the assistants' list (it runs the main flow); the
+care assistant runs `zai-org/GLM-5.2`
 ([`assistant/config.ts`](../assistant/config.ts)).
 
 **The hand-over that asked its own question (14/15, then 30/30).** The live run

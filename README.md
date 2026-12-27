@@ -427,13 +427,20 @@ Per-project details: [`backend/README.md`](backend/README.md),
 
 ## How it was built
 
-Stated plainly: the application code was written by Telnyx-hosted GLM-5.3 through
-OpenCode, from the files in [`specs/`](specs/). The specs, the reviews, the live
-testing and small corrections were done with Claude Code directed by the candidate.
-Every spec ends by naming what was verified
+Stated plainly: the application code was written by Telnyx-hosted GLM-5.3 and
+GLM-5.3-Flash through OpenCode — GLM-5.3 the first version, GLM-5.3-Flash the
+later fixes and every stretch goal — from the files in [`specs/`](specs/). The
+specs, the reviews, the live testing and small corrections were done with Claude
+Code directed by the candidate. Every spec ends by naming what was verified
 and what was not; [`backend/FINDINGS.md`](backend/FINDINGS.md) and
 [`spikes/FINDINGS-0*.md`](spikes/) record the measured platform behaviour those
 decisions rest on.
+
+A note on the commit history: commits written by a GLM model carry it as the Git
+author and a `Generated-By:` line; the commits in the candidate's name are the
+specs, the agent rules, the evidence exports and the merges, prepared with
+Claude Code. On 27 December 2026 the credits of earlier commits were corrected
+to this scheme — files, dates and order unchanged.
 
 ## Known limits
 
