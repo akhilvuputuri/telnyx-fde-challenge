@@ -378,3 +378,33 @@ test("spec 30: a verification recorded while the case-file put is pending surviv
   assert.equal(capture.lines.filter((l) => l.event === "case_file_gave_up").length, 1);
   capture.restore();
 });
+
+// ---- spec 30, item 2: the span carries a fixed code, not the raw error ----
+
+test("spec 30: a failed case-file write spans the fixed code storage_error, message only in the log", async () => {
+  const capture = captureLogs();
+  const deps = makeFakeDeps();
+  const conversationId = testUuid("conv-s30-span");
+  await createTicket(deps, conversationId);
+  // The fake's failure message names the bucket, like a real S3 error would.
+  deps.caseBucket.failNextPuts = 1;
+  await deps.deliverSessionAlarm(conversationId);
+
+  const spans = deps.traceSpans(conversationId)!;
+  const span = spans.at(-1)!;
+  assert.equal(span.outcome, "error");
+  assert.equal(span.reason, "storage_error");
+  // The trace page is public: the bucket name must not reach the spans.
+  const text = JSON.stringify(spans);
+  assert.equal(
+    text.includes("merlion-parcel-casefiles-a8fbb8bc"),
+    false,
+    "span leaked the raw storage error",
+  );
+
+  // The message stays in the log line only.
+  const retryLogs = capture.lines.filter((l) => l.event === "case_file_retry");
+  assert.equal(retryLogs.length, 1);
+  assert.match(String(retryLogs[0]!.error), /merlion-parcel-casefiles-a8fbb8bc/);
+  capture.restore();
+});

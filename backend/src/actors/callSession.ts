@@ -359,13 +359,15 @@ export class CallSession extends StatefulActor {
     try {
       // The alarm has no HTTP request behind it; an empty request_id marks
       // that in the span (the span whitelist keeps request_id a string).
+      // The span carries a fixed code: the trace page is public, so the raw
+      // storage error (which can name the bucket) stays in the log line.
       await this.recordSpan({
         at: putStart,
         hop: "storage",
         name: "case_file",
         request_id: "",
         outcome,
-        reason: outcome === "ok" ? null : (error ?? "error").slice(0, 64),
+        reason: outcome === "ok" ? null : "storage_error",
         duration_ms: putMs,
         deps: [{ dep: "CASE_FILES.put", ms: putMs, outcome }],
       });

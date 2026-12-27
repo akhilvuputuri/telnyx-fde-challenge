@@ -177,7 +177,9 @@ export class FakeCaseBucket {
   async put(key: string, body: string, _options?: unknown): Promise<unknown> {
     if (this.failNextPuts > 0) {
       this.failNextPuts -= 1;
-      throw new Error("bucket put failed");
+      throw new Error(
+        "bucket merlion-parcel-casefiles-a8fbb8bc: simulated put failure",
+      );
     }
     if (this.holdNextPuts > 0) {
       this.holdNextPuts -= 1;
