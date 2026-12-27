@@ -14,9 +14,10 @@ import type { SlotInfo, Region } from "./slots.ts";
 import { parseSlotId, upcomingSlots } from "./slots.ts";
 import { reschedulableStatus, statusPhrase } from "./seed.ts";
 import type { ParcelStatus } from "./seed.ts";
-import { digitsOnly } from "./util.ts";
+import { callerPhone } from "./util.ts";
 import { logLine, errorMessage } from "./log.ts";
 import { FLAGS_TOOL_BUDGET_MS } from "./flags.ts";
+import type { FlagsResult } from "./flags.ts";
 import type { MetricsRecorder } from "./metrics.ts";
 
 export const TOOL_COUNT = 6;
@@ -55,6 +56,20 @@ export interface ToolContext {
   // Timings accumulated for the summary tool_call log line.
   actorMs: number;
   kvMs: number;
+  // Spec 23: the flags read started once per tools/call, before any tool
+  // logic; the flag gates await this same read, so a slow KV read overlaps
+  // the verification and parcel lookups instead of queueing behind them.
+  // Tools that never touch the flags never wait for it. Null when the read
+  // could not serve a trustworthy value (the gates then refuse, fail-closed).
+  flagsPromise?: Promise<FlagsResult | null>;
+  // When the shared read started (deps.now()).
+  flagsStartMs?: number;
+  // How long the read itself took, recorded in callTool when the read
+  // settles — resolved or rejected — so the dep:kv metric, its log line and
+  // kvMs report the read, not however long the gate happened to wait for it
+  // after other lookups (a cached instant read must not be billed for the
+  // parcel lookup it overlapped).
+  flagsMs?: number;
 }
 
 function traceOf(ctx: ToolContext): string | null {
@@ -215,13 +230,17 @@ interface FlagsRef {
 }
 
 async function flagsFor(ctx: ToolContext): Promise<FlagsRef | null> {
-  const start = ctx.deps.now();
+  // The read's own duration was recorded where the read settles (callTool),
+  // so dep:kv reports the read itself — not however long this gate happened
+  // to wait for it after the other lookups.
+  const start = ctx.flagsStartMs ?? ctx.deps.now();
   try {
-    const result = await ctx.deps.flags.getRequired(FLAGS_TOOL_BUDGET_MS);
+    const result = await (ctx.flagsPromise ??
+      ctx.deps.flags.getRequired(FLAGS_TOOL_BUDGET_MS));
+    const ms = ctx.flagsMs ?? ctx.deps.now() - start;
     if (result === null) {
       throw new Error("flags unreadable within budget");
     }
-    const ms = ctx.deps.now() - start;
     ctx.kvMs += ms;
     ctx.metrics.add({ name: "dep:kv", ms, error: false, refused: false });
     logLine("info", "dependency", {
@@ -234,7 +253,7 @@ async function flagsFor(ctx: ToolContext): Promise<FlagsRef | null> {
     });
     return result.flags;
   } catch (err) {
-    const ms = ctx.deps.now() - start;
+    const ms = ctx.flagsMs ?? ctx.deps.now() - start;
     ctx.kvMs += ms;
     ctx.metrics.add({ name: "dep:kv", ms, error: true, refused: false });
     logLine("error", "dependency", {
@@ -516,7 +535,7 @@ async function toolVerifyCaller(ctx: ToolContext, args: ToolArgs): Promise<ToolR
   // skip silently when it does not.
   let linkedToCaller = false;
   if (ctx.endUserTarget !== null) {
-    const digits = digitsOnly(ctx.endUserTarget);
+    const digits = callerPhone(ctx.endUserTarget);
     if (digits !== "") {
       const linked = await timedActor(ctx, "CallerProfile.linkVerifiedParcel", () =>
         ctx.deps.profile(digits).linkVerifiedParcel(tracking, name),
@@ -946,6 +965,25 @@ export function listTools(): ToolDefinition[] {
 }
 
 export async function callTool(ctx: ToolContext, name: string, args: ToolArgs): Promise<ToolResult> {
+  // Spec 23: start the flags read once per tools/call, without waiting for
+  // it; the gates below await this same read. A tool that does not need
+  // flags neither waits for it nor fails because of it. The recorder below
+  // marks the read handled (a rejection can never surface as an unhandled
+  // rejection) and records the read's own duration when it settles —
+  // resolved or rejected — for the dep:kv metric, its log line and kvMs.
+  ctx.flagsStartMs = ctx.deps.now();
+  const startedAt = ctx.flagsStartMs;
+  const flagsRead = ctx.deps.flags.getRequired(FLAGS_TOOL_BUDGET_MS);
+  void flagsRead.then(
+    (value: FlagsResult | null) => {
+      ctx.flagsMs = ctx.deps.now() - startedAt;
+      return value;
+    },
+    () => {
+      ctx.flagsMs = ctx.deps.now() - startedAt;
+    },
+  );
+  ctx.flagsPromise = flagsRead;
   switch (name) {
     case "verify_caller":
       return toolVerifyCaller(ctx, args);

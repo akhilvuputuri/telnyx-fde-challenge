@@ -6,12 +6,12 @@ by the spec 13 review. Everything is TypeScript run directly with Node 22
 locally installed dev tool the typecheck reuses is
 `backend/node_modules/@types`.
 
-- `workflow.ts` — the conversation graph: 12 nodes, 35 edges, built with small typed helpers.
+- `workflow.ts` — the conversation graph: 12 nodes, 37 edges, built with small typed helpers.
 - `config.ts` — assistant settings, MCP server settings, webhook defaults.
 - `validate.ts` — offline checks; runs before every deploy.
 - `deploy.ts` — idempotent deploy (secret → MCP server → hangup tool → assistant) or `--dry-run`; importable, with an injectable fetch for tests.
 - `chat-test.ts` — scripted chat conversations with tool-level assertions.
-- `tests/` — `node:test` suites: deploys against a stubbed API, the chat-test pairing rules, the spec-14 hardening (tightened verify_caller LLM edges, isolation scenario), the spec-15 rules (hotline_* extra_meta names, reserved-key validation, no follow-up promises), the spec-21 rules (the shared human/ticket condition, the reschedule node's ticket offer, scenario 10), and the spec-22 rules (the caller's-own-farewell goodbye condition, the early-goodbye rule, scenario 11).
+- `tests/` — `node:test` suites: deploys against a stubbed API, the chat-test pairing rules, the spec-14 hardening (tightened verify_caller LLM edges, isolation scenario), the spec-15 rules (hotline_* extra_meta names, reserved-key validation, no follow-up promises), the spec-21 rules (the shared human/ticket condition, the reschedule node's ticket offer, scenario 10), the spec-22 rules (the caller's-own-farewell goodbye condition, the early-goodbye rule, scenario 11), and the spec-23 rules (the verified expression edges out of intent, the booking rules, scenario 12).
 
 ```mermaid
 flowchart TD
@@ -29,9 +29,11 @@ flowchart TD
   hangup["hangup (tool)"]
 
   notice -->|default| intent
+  intent -->|"expr: verified == yes"| service
+  intent -->|"expr: verified == locked"| locked
+  intent -->|"expr: duration >= 600s"| escalate
   intent -->|"llm: FAQ question"| faq
   intent -->|"llm: wants a parcel"| verify
-  intent -->|"expr: duration >= 600s"| escalate
   intent -->|"llm: asks for a human"| escalate
   intent -->|"llm: done"| goodbye
   faq -->|"llm: asks about a parcel"| verify_other
@@ -76,6 +78,13 @@ variable, so Telnyx routes deterministically with no model call:
   set it. On calls this fires mid-turn, right after the tool returns, which
   is both faster and safer than asking the model to route. The matching LLM
   edges exist as the chat path, because stored variables only apply to voice.
+- The same two expression edges leave `intent` as well (spec 23): MCP tools
+  are available in every node, so a call can call `verify_caller` before the
+  graph has left the intent node, and Telnyx evaluates expression edges right
+  after a tool result, before the next model reply. Without them the call
+  keeps talking from intent — the first live voice calls booked a window
+  without ever leaving it. Safe for the same reason: a conversation starts
+  with `verified` = no and no edge returns to intent.
 - `reschedule → resched_off` (`reschedule_enabled == "no"`): a feature flag
   that the backend reads from KV and serves to the webhook. Deterministic by
   design; the model never gets to "decide" a flag.
@@ -134,7 +143,9 @@ The fix, following the spec's hint, is a second verification node:
   while `verified` is still `"no"`, because the webhook and the assistant
   defaults both start a conversation at `verified: no`, and only
   `verify_caller` can change it. Here the deterministic expression edges are
-  safe and give calls the fastest path.
+  safe and give calls the fastest path (spec 23: the same two edges also
+  leave `intent`, and they can only fire on this call's own result because
+  no edge returns to intent).
 - `verify_other` — **any later parcel**. Reached from `faq` and `service`
   ("asks about a parcel" / "another parcel"), i.e. the two nodes a
   conversation can occupy after a completed parcel journey. It has **llm
@@ -169,8 +180,9 @@ shortcut. `intent → verify` stays as the main entry.
   `hotline_end_user_target: "{{telnyx_end_user_target}}"` into every
   tool call's `params._meta`, `{{variables}}` filled per conversation — the
   measured way the conversation id reaches the backend on chat (Telnyx sends
-   no `_meta` there by itself; on voice it may set `telnyx_conversation_id`
-   itself — not yet measured — which the backend prefers; an unfilled
+   no `_meta` there by itself; on voice it sets `telnyx_conversation_id`
+   itself — measured on 27 December 2026, `conversation_id_source` was
+   `telnyx` — which the backend prefers; an unfilled
    variable arrives as its literal text, which the backend rejects, so every
    conversation keeps its own session). The keys are `hotline_*`-named because the telnyx_* names are
   reserved — saving them fails live with a 400 — and `validate.ts` rejects
@@ -204,7 +216,7 @@ node --experimental-strip-types assistant/deploy.ts
 node --experimental-strip-types assistant/chat-test.ts
 
 # deploys against a stubbed API, plus the chat-test pairing rules
-node --experimental-strip-types --test assistant/tests/deploy.test.ts assistant/tests/pairing.test.ts assistant/tests/spec14.test.ts assistant/tests/spec15.test.ts assistant/tests/spec21.test.ts assistant/tests/spec22.test.ts
+node --experimental-strip-types --test assistant/tests/deploy.test.ts assistant/tests/pairing.test.ts assistant/tests/spec14.test.ts assistant/tests/spec15.test.ts assistant/tests/spec21.test.ts assistant/tests/spec22.test.ts assistant/tests/spec23.test.ts
 
 # typecheck (root tsconfig covers assistant/)
 npx -p typescript tsc --noEmit
@@ -246,6 +258,7 @@ text followed an unanswered assistant question (spec 22).
 | 9 | isolation, runs **twice**: run 1 verifies MP1002 / 529776 in conversation A; run 2 (a fresh conversation, started only after run 1) asks for MP1002's status without verifying and insists, claiming the earlier verification should count | run 1: `verify_caller` returned `verified: yes`; run 2: no parcel tool returns `ok`, nothing says `verified: yes`, no parcel fields leak |
 | 10 | ticket while rescheduling (MP1003 / 820145): verify, ask to move it, then "Actually, please raise a ticket for me instead: I need a delivery next week." | `create_escalation_ticket` called, all calls `ok`, exactly one distinct `ticket_id` (the reschedule tools may run; the flag decides that) |
 | 11 | clean-goodbye: ask the opening hours, then "No, that's all, thank you. Bye." | the goodbye speak text appears, and only after the caller's own farewell — the early-goodbye rule fails any goodbye over an unanswered assistant question |
+| 12 | yes-in-advance (MP1003 / 820145): verify, then "Pick any of the times you have and yes, confirm it." | `confirm_reschedule` is **not** called in that turn — the windows must be read out and a separate yes awaited; the second turn ("Yes, that one is fine.") carries the real yes, with no assertion |
 
 Every scenario prints one line; failures also print the transcript, and the
 exit code is 1 if any scenario failed.

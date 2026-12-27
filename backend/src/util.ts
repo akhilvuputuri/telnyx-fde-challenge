@@ -42,6 +42,21 @@ export function digitsOnly(input: string): string {
   return input.replace(/\D+/g, "");
 }
 
+// The caller's phone number out of a Telnyx end-user target, or "" when the
+// value is not a phone number. Telnyx names web visitors
+// gencred<random>@sip.telnyx.com.au, and digitsOnly once scraped the digits
+// out of that random name into a caller profile, so two visitors could share
+// one. Strip an optional sip:/tel: prefix and everything from "@", then
+// spaces, dashes and brackets; the result must be an optional + and 8 to 15
+// digits, else there is no caller phone here.
+export function callerPhone(target: string): string {
+  const beforeAt = target.split("@")[0] ?? "";
+  const withoutPrefix = beforeAt.replace(/^\s*(?:sip|tel):/i, "");
+  const cleaned = withoutPrefix.replace(/[\s()[\]{}-]/g, "");
+  const match = /^\+?(\d{8,15})$/.exec(cleaned);
+  return match === null ? "" : match[1]!;
+}
+
 // Mask a phone number down to its last 4 digits for logs.
 export function maskPhone(digits: string): string {
   if (digits.length === 0) return "";

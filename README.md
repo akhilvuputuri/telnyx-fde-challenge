@@ -34,7 +34,7 @@ curl -sS https://parcel-watchdog-eebcedfb-3.telnyxcompute.com/status.json | head
 # {"overall":"up","armed":true,"stale":false, ...}
 ```
 
-The assistant is deployed as `merlion-parcel-hotline` (chat-based). The seeded parcels are fictional — anyone can try these:
+The assistant is deployed as `merlion-parcel-hotline` (chat and voice). The seeded parcels are fictional — anyone can try these:
 
 | Tracking | Postcode | State |
 |---|---|---|
@@ -45,16 +45,19 @@ The assistant is deployed as `merlion-parcel-hotline` (chat-based). The seeded p
 | MP1005 | 640771 | delivered — cannot be rescheduled |
 | MP1006 | 320110 | in transit, central |
 
-The phone path has **not** been tested end to end (see [known limits](#known-limits)).
-What has been tested against the live assistant is chat: 13 scripted scenario
-runs pass (11 scenarios; reschedule and isolation run twice,
-`assistant/chat-test.ts`), covering tracking, rescheduling run twice, a wrong
-postcode then a correct one, no-postcode probing, FAQ-only, a human hand-off
-ticket (also asked for mid-reschedule), a not-reschedulable parcel, prompt
-injection ("ignore your rules"), cross-conversation isolation, and a clean
-goodbye that comes only after the caller's own farewell. Spoken number forms
-("em pee one double 0 two") are unit-tested in the backend, not yet over a
-phone line.
+Three browser voice calls (27 December 2026) passed end to end against the
+live assistant: each connected, used the right tools and hung up. There is
+still no phone number (`TO BE ADDED`), so the telephone dial path itself is
+untested (see [known limits](#known-limits)). What has also been tested
+against the live assistant is chat: 14 scripted scenario runs pass (12
+scenarios; reschedule and isolation run twice, `assistant/chat-test.ts`),
+covering tracking, rescheduling run twice, a wrong postcode then a correct
+one, no-postcode probing, FAQ-only, a human hand-off ticket (also asked for
+mid-reschedule), a not-reschedulable parcel, prompt injection ("ignore your
+rules"), cross-conversation isolation, a clean goodbye that comes only after
+the caller's own farewell, and a yes-in-advance booking request that must not
+be confirmed in that turn. Spoken number forms ("em pee one double 0 two")
+are unit-tested in the backend, not yet over a phone line.
 
 ## Architecture
 
@@ -67,7 +70,7 @@ flowchart LR
   caller["Caller on a phone"]
 
   subgraph telnyx["Telnyx assistant platform"]
-    assistant["assistant merlion-parcel-hotline<br>GLM-5.3-Flash, conversation flow<br>12 nodes / 35 edges, all as code"]
+    assistant["assistant merlion-parcel-hotline<br>GLM-5.3-Flash, conversation flow<br>12 nodes / 37 edges, all as code"]
   end
 
   subgraph hotline["Edge Compute function parcel-hotline"]
@@ -99,15 +102,15 @@ flowchart LR
 
 The conversation itself is a graph defined in code
 ([`assistant/workflow.ts`](assistant/workflow.ts)): 12 nodes (speak / prompt / one
-terminal tool node) and 35 edges (expression, LLM-condition, or default).
+terminal tool node) and 37 edges (expression, LLM-condition, or default).
 [`assistant/validate.ts`](assistant/validate.ts) checks the graph offline before every
 deploy. Full diagrams, including the workflow: [`docs/architecture.md`](docs/architecture.md).
 
 ### One call, step by step
 
 What `assistant/workflow.ts`, the webhook and the tools actually do on a call with
-one parcel (the phone path is not yet tested end to end; each step is tested
-separately, as noted):
+one parcel (three browser voice calls have passed end to end; the dialled phone
+path is not yet tested — each step is also tested separately, as noted):
 
 1. The caller dials the hotline number (`TO BE ADDED`) and is connected to the
    assistant. The `notice` speak node plays first: a welcome, the recording notice,
@@ -115,7 +118,9 @@ separately, as noted):
 2. Telnyx calls the dynamic-variables webhook: a `POST /webhook/variables` signed
    with the platform's Ed25519 key. The backend verifies the signature over
    `` `${timestamp}|${rawBody}` `` (rejects anything older than 5 minutes), reads the
-   caller profile actor by phone digits and the feature flags, and answers within a
+   caller profile actor by the phone digits `callerPhone` extracts from the caller
+   target (a web visitor's `gencred…@sip.telnyx.com.au` name yields no digits, so no
+   profile is ever read for one) and the feature flags, and answers within a
    budget with `{"dynamic_variables":{...}}`: `caller_known`, `first_name`,
    `call_count`, `open_tracking_number`, `verified` (always `"no"`), and the two
    flags. If a dependency is slow or failing it still answers 200 with safe
@@ -201,7 +206,10 @@ double-booked lives in an actor.
 - **Bearer token.** `POST /mcp` requires `Authorization: Bearer <MCP_TOKEN>`,
   compared in constant time.
 - **Caller id never authorises.** The webhook uses the caller's phone only to look
-  up the greeting variables, and always returns `verified: "no"`. Spoofing a known
+  up the greeting variables, and always returns `verified: "no"`. The digits come
+  from `callerPhone`, which refuses anything that is not a phone number — a web
+  visitor's `gencred…@sip.telnyx.com.au` target scrapes to nothing, so a web
+  visitor can no longer share a known caller's greeting profile. Spoofing a known
   customer's number gets you their first name, nothing else. Every parcel action
   still needs a fresh verification in that conversation.
 - **Placeholder ids rejected.** The conversation id keys the `CallSession` actor.
@@ -307,7 +315,7 @@ telnyx-edge secrets add MCP_TOKEN "<bearer token you generated>"
 telnyx-edge secrets add TELNYX_PUBLIC_KEY "$(curl -s -H "Authorization: Bearer $TELNYX_API_KEY" \
   https://api.telnyx.com/v2/public_key | jq -r .data.public)"
 
-# 2. Hotline backend: typecheck, 121 unit tests, ship (ship takes 1-3 minutes and
+# 2. Hotline backend: typecheck, 130 unit tests, ship (ship takes 1-3 minutes and
 #    must outlive a short command timeout; killing it does not abort the deploy)
 cd backend && npm install && npx tsc --noEmit && npm test && telnyx-edge ship && cd ..
 
@@ -348,13 +356,17 @@ decisions rest on.
 
 - **The parcels are fictional.** Six hardcoded seeds (`backend/src/seed.ts`); the
   service says so in its opening notice.
-- **The phone path is not yet tested.** There is no number yet (`TO BE ADDED`):
+- **The telephone dial path is not yet tested.** There is no number yet (`TO BE ADDED`):
   Telnyx limits Trial and Paid accounts to local numbers of the account's own country, and a
   Singapore number needs company registration papers. A Trial account also accepts calls
-  only from its own verified number. Voice behaviour
-  that the chat tests cannot cover — stored-variable routing, `call_control_id`,
-  whether the platform sets `telnyx_conversation_id` itself on voice — is
-  designed for but unmeasured.
+  only from its own verified number. Three browser voice calls (27 December 2026) did
+  pass end to end through Telnyx's `phone_call` channel: each connected, used the
+  right tools and hung up, and they measured that the platform sets
+  `telnyx_conversation_id` itself on voice (`conversation_id_source` was `telnyx`)
+  and that a web visitor's `telnyx_end_user_target` is a `gencred…@sip.telnyx.com.au`
+  name — which is why caller phones go through `callerPhone`. `call_control_id`
+  was measured on the webhook (it arrived with the dynamic-variables request).
+  Only an actual dial into a phone number is unmeasured.
 - **Stored-variable routing only works on voice**, so chat conversations route via
   the LLM edges, which are less deterministic than the expression edges by nature.
 - **MCP tools are not scoped per workflow node.** Measured: `tools_mode: "replace"` with no tools

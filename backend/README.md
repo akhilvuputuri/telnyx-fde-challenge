@@ -68,8 +68,9 @@ obvious key names: the API saves them with
 telnyx_* prefix`, so the assistant sets `hotline_conversation_id`,
 `hotline_call_control_id` and `hotline_end_user_target` (values
 `{{telnyx_conversation_id}}`, `{{call_control_id}}`,
-`{{telnyx_end_user_target}}`); on voice the platform may additionally set
-`telnyx_conversation_id` itself — not yet measured; on chat it does not. A
+`{{telnyx_end_user_target}}`); on voice the platform sets
+`telnyx_conversation_id` itself (measured on 27 December 2026:
+`conversation_id_source` was `telnyx`); on chat it does not. A
 variable with no
 value arrives as its literal text (e.g. `"{{telnyx_end_user_target}}"` over
 chat). Every `_meta` value and every webhook payload field is therefore read
@@ -145,7 +146,7 @@ tests/*.test.ts        node:test suite; tests/fakes.ts hosts the REAL actor
 
 ```bash
 npm install          # once
-npm test             # node --test tests/*.test.ts (~121 tests, <5 s)
+npm test             # node --test tests/*.test.ts (~130 tests, <5 s)
 npx tsc --noEmit     # strict typecheck (src + tests)
 ```
 

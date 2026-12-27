@@ -15,7 +15,7 @@ flowchart TB
 
   subgraph platform["Telnyx assistant platform"]
     direction TB
-    flow["assistant merlion-parcel-hotline<br>model GLM-5.3-Flash, telephony enabled<br>conversation flow: 12 nodes / 35 edges"]
+    flow["assistant merlion-parcel-hotline<br>model GLM-5.3-Flash, telephony enabled<br>conversation flow: 12 nodes / 37 edges"]
     dynvars["dynamic_variables defaults<br>assistant-side, identical to the webhook's safe defaults"]
     mcpclient["MCP client merlion-parcel-mcp<br>extra_meta hotline_conversation_id, hotline_call_control_id, hotline_end_user_target"]
   end
@@ -70,8 +70,9 @@ Notes on the component diagram:
   `dynamic_variables` (identical to the webhook's safe defaults, so a webhook
   timeout changes nothing) and the MCP server settings. `extra_meta` is the
   measured way the conversation id reaches the backend: Telnyx sends no
-  `params._meta` by itself on chat (measured; on voice the platform may set it —
-  not yet measured), and `{{variables}}` the platform cannot fill arrive as their
+  `params._meta` by itself on chat (measured; on voice the platform sets it —
+  measured on 27 December 2026, `conversation_id_source` was `telnyx`), and
+  `{{variables}}` the platform cannot fill arrive as their
   literal text, so the backend pattern-matches and rejects placeholders.
 - The watchdog talks only to the hotline's public URLs — the same paths a caller's
   assistant would use — and shares no deployment with it. `/status.json` answering
@@ -148,7 +149,7 @@ that was not a lock (see [debugging-story.md](debugging-story.md)).
 ## Workflow diagram
 
 The conversation flow exactly as built by `buildNodes()` / `buildEdges()` in
-`assistant/workflow.ts`: 12 nodes, 35 edges, start at `notice`. Edge kinds:
+`assistant/workflow.ts`: 12 nodes, 37 edges, start at `notice`. Edge kinds:
 `expr` = deterministic comparison checked by the platform, `llm` = natural-language
 condition judged by the model, `default` = unconditional.
 
@@ -168,6 +169,8 @@ flowchart TD
   hangup["hangup (tool)"]
 
   notice -->|"default"| intent
+  intent -->|"expr: verified == yes"| service
+  intent -->|"expr: verified == locked"| locked
   intent -->|"expr: duration >= 600 s"| escalate
   intent -->|"llm: general question"| faq
   intent -->|"llm: wants a parcel"| verify
@@ -207,9 +210,16 @@ flowchart TD
 Why the graph is safe, in three points (full reasoning in
 [`assistant/README.md`](../assistant/README.md)):
 
-1. **Expression edges are only trusted where they cannot lie.** `verify` is reached
-   only while `verified` is still `"no"` (from `intent`, the start of the call
-   journey), so a stale `"yes"` cannot short-circuit its way to `service`.
+1. **Expression edges are only trusted where they cannot lie.** The
+   `verified == "yes"` / `verified == "locked"` expression edges exist only
+   on `verify` and (spec 23) `intent`, and a conversation occupies one of
+   those two nodes only while `verified` is still `"no"`: the webhook starts
+   every conversation there, only `verify_caller` can change the variable,
+   and no edge returns to `intent` once the call has left it — so a stale
+   `"yes"` cannot short-circuit its way to `service`. The intent edges exist
+   because MCP tools are available in every node: a call can call
+   `verify_caller` before the graph has left intent, and Telnyx evaluates
+   expression edges right after a tool result, before the next model reply.
 2. **`verify_other` exists because `verified` is per conversation, not per
    parcel.** After any completed parcel journey, every path back into
    verification (`faq`, `service` re-asking) lands in `verify_other`, which has

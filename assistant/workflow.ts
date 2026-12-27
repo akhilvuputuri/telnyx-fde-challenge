@@ -267,6 +267,15 @@ export function buildEdges(): FlowEdge[] {
     defaultEdge("e_notice_intent", N.notice, N.intent),
 
     // -- intent --
+    // Spec 23: the model can call verify_caller while the graph is still in
+    // intent (MCP tools are available in every node), and Telnyx evaluates
+    // expression edges right after a tool result, before the next model
+    // reply — so the stored `verified` value must be able to leave intent
+    // too, or a verified call would keep talking from intent. Safe: a
+    // conversation starts with `verified` = no and no edge returns to
+    // intent, so these can only fire on this call's own verify result.
+    varEqEdge("e_intent_service_expr", N.intent, "verified", "yes", N.service),
+    varEqEdge("e_intent_locked_expr", N.intent, "verified", "locked", N.locked),
     timeoutEdge("e_intent_escalate_timeout", N.intent, ESCALATE_AFTER_SECS, N.escalate),
     llmEdge(
       "e_intent_faq",
@@ -294,9 +303,11 @@ export function buildEdges(): FlowEdge[] {
     llmEdge("e_faq_escalate", N.faq, isHuman, N.escalate),
     llmEdge("e_faq_goodbye", N.faq, isDone, N.goodbye),
 
-    // -- verify (first parcel; deterministic edges are safe here:
-    //    `verified` only becomes yes after verify_caller succeeded for the
-    //    parcel being discussed, and a conversation starts with verified no) --
+    // -- verify (first parcel; deterministic edges are safe here: a
+    //    conversation starts with `verified` = no, no edge returns to intent,
+    //    and `verified` only becomes yes or locked when verify_caller returns
+    //    it for a parcel. Spec 23: the same two expression edges also leave
+    //    intent, for the call that verifies before the graph has left intent) --
     varEqEdge("e_verify_service_expr", N.verify, "verified", "yes", N.service),
     varEqEdge("e_verify_locked_expr", N.verify, "verified", "locked", N.locked),
     timeoutEdge("e_verify_escalate_timeout", N.verify, ESCALATE_AFTER_SECS, N.escalate),

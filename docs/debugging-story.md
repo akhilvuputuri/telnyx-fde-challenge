@@ -97,8 +97,9 @@ The `telnyx_*` names are reserved, so the keys became `hotline_conversation_id`,
 `hotline_call_control_id`, `hotline_end_user_target` (values unchanged), and
 `assistant/validate.ts` now rejects any `progressToken`/`telnyx_*` key so a deploy
 can never hit the 400 again. The backend reads the usable `telnyx_*` value first,
-else the usable `hotline_*` value — the platform may set `telnyx_conversation_id`
-itself on voice (not yet measured; on chat it does not, measured) — and logs which
+else the usable `hotline_*` value — the platform sets `telnyx_conversation_id`
+itself on voice (measured on 27 December 2026: `conversation_id_source` was
+`telnyx`; on chat it does not, measured) — and logs which
 one supplied the id as `conversation_id_source`.
 
 ### The shared-session risk from unfilled placeholders

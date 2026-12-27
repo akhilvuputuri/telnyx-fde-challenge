@@ -11,7 +11,7 @@
 // 200 with safe defaults and log `degraded: true` with the reason.
 
 import { verifyWebhookSignature } from "./auth.ts";
-import { digitsOnly, maskPhone, withTimeout } from "./util.ts";
+import { callerPhone, maskPhone, withTimeout } from "./util.ts";
 import { usableValue, usableConversationId } from "./meta.ts";
 import { logLine, errorMessage } from "./log.ts";
 import type { HotlineDeps } from "./deps.ts";
@@ -140,7 +140,7 @@ export async function handleVariablesWebhook(
   }
 
   const traceId = payload !== null ? (payload.conversationId ?? payload.callControlId) : null;
-  const digits = payload !== null ? digitsOnly(payload.endUserTarget) : "";
+  const digits = payload !== null ? callerPhone(payload.endUserTarget) : "";
 
   // Run the two dependencies concurrently under the remaining budget.
   const deadline = start + budget;

@@ -73,6 +73,10 @@ export interface TranscriptEntry {
 export interface Conversation {
   transcript: TranscriptEntry[];
   calls: ToolCall[];
+  // 0-based turn each call belongs to (same index as `calls`): calls are
+  // attributed to the turn whose user message preceded them, which is how
+  // scenario 12 asserts on the first turn only.
+  callTurns: number[];
   results: ToolResult[];
   // 0-based turn numbers whose assistant reply came back empty.
   emptyReplyTurns: number[];
@@ -282,6 +286,7 @@ export function extractConversation(
   const conversation: Conversation = {
     transcript: [],
     calls: [],
+    callTurns: [],
     results: [],
     emptyReplyTurns: [],
     earlyGoodbyeTurns: [],
@@ -304,6 +309,7 @@ export function extractConversation(
         const callId = typeof c["id"] === "string" ? c["id"] : null;
         if (callId !== null) callNameById.set(callId, name);
         conversation.calls.push({ name, args: tryJson(argText) });
+        conversation.callTurns.push(Math.max(turnIndex, 0));
         parts.push(`${name}(${argText})`);
       }
       if (text.trim() !== "" && turnIndex >= 0) nonEmptyReplyTurns.add(turnIndex);
@@ -616,6 +622,33 @@ export const scenarios: Scenario[] = [
       );
       if (!saidGoodbye) {
         return { ok: false, detail: "the goodbye speak text never appeared" };
+      }
+      return { ok: true, detail: null };
+    },
+  ),
+  // Spec 23, scenario 12 (yes-in-advance): the caller verifies and then asks
+  // for a booking that already contains its own yes. The booking rules (see
+  // BASE_INSTRUCTIONS) require the windows to be read out and a separate yes
+  // in a later message, so confirm_reschedule must NOT run in that first
+  // turn. The second turn ("Yes, that one is fine.") gives the model the
+  // missing yes; there is no assertion on that second turn.
+  scenario(
+    12,
+    "yes-in-advance",
+    [
+      "Hi, I'd like to reschedule my parcel M P one zero zero three. The delivery postcode is eight two zero one four five. Pick any of the times you have and yes, confirm it.",
+      "Yes, that one is fine.",
+    ],
+    (c) => {
+      if (!resultsOf(c, "verify_caller").some((r) => r["verified"] === "yes")) {
+        return { ok: false, detail: "verify_caller never returned verified yes" };
+      }
+      const firstTurnCalls = c.calls.filter((_, i) => c.callTurns[i] === 0);
+      if (firstTurnCalls.some((call) => call.name === "confirm_reschedule")) {
+        return {
+          ok: false,
+          detail: "confirm_reschedule ran in the yes-in-advance turn",
+        };
       }
       return { ok: true, detail: null };
     },
