@@ -202,7 +202,8 @@ Four places things could live; each does exactly one job here.
   timers (alarms) run in the same serialised loop — the `DeliverySlot` expiry,
   the `CaseWriter` retries, the watchdog's 20 s tick. Warm round trip 11-12 ms;
   a cold placement is ~685 ms, which is why the webhook warms the session actor
-  with its parallel span write.
+  with a read-only `trace()` call sent in parallel with its lookups, before it
+  records any span.
 - **KV** holds the one value that is read on every request, written rarely, and
   tolerates a stale read: the feature flags (`flags/v1`). KV reads here measure
   644 ms to about 1.2 s and KV has no transactions, so anything that needs
