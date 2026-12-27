@@ -88,9 +88,10 @@ flowchart LR
   subgraph hotline["Edge Compute function parcel-hotline"]
     wh["POST /webhook/variables<br>Ed25519 signature, fail closed"]
     mcp["POST /mcp<br>Streamable HTTP MCP<br>bearer MCP_TOKEN"]
-    deep["GET /health/deep<br>GET /metrics.json"]
+    deep["GET /health/deep<br>GET /metrics.json<br>GET /cases/<ticket_id>"]
     actors["Stateful Actors<br>Parcel, DeliverySlot, CallerProfile<br>CallSession, Metrics"]
     kv["KV namespace parcel-hotline-kv<br>key flags/v1"]
+    bucket["Object storage bucket<br>merlion-parcel-casefiles-a8fbb8bc<br>one case file per ticket"]
   end
 
   subgraph watch["Edge Compute function parcel-watchdog"]
@@ -107,6 +108,7 @@ flowchart LR
   wh --> kv
   mcp --> actors
   actors --> kv
+  actors -.->|"CallSession alarm writes<br>one case file per ticket"| bucket
   watchactor -->|"health/deep + metrics.json, no-token POSTs"| hotline
   operator --> deep
   operator --> page
@@ -184,7 +186,12 @@ path is not yet tested — each step is also tested separately, as noted):
     `telnyx_conversation_duration_secs >= 600` (the call is cut at 900 s), so an
     open request is not cut off mid-conversation. The `escalate` node files a ticket
     with `create_escalation_ticket` (one per conversation) and only promises a
-    follow-up when the tool returned a ticket number.
+    follow-up when the tool returned a ticket number. The ticket's case file —
+    ticket id, created-at, conversation id, reason, summary, the verified
+    parcel if any, the trace URL — lands in object storage right after, written
+    by the `CallSession` actor's alarm with retries for up to 24 h, so the
+    colleague who picks the ticket up has something to read
+    ([`backend/README.md`](backend/README.md), "Case files").
 
 ## Where state lives, and why
 
@@ -201,6 +208,7 @@ construction.
 | Slot capacity and 3-minute holds | `DeliverySlot` actor, one per slot id | Two callers must not take the last place; serialised per-instance dispatch guarantees one winner, and an alarm purges expired holds |
 | Caller profile: call count, last verified parcel and name | `CallerProfile` actor, one per phone digit string | Counters and the greeting; the *only* thing caller id is ever used for |
 | This conversation: verified parcel, ticket id | `CallSession` actor, one per conversation id | Server-side verification: every data tool re-checks it, so a caller (or the model) cannot talk their way in |
+| The ticket's case file | Object storage bucket `merlion-parcel-casefiles-a8fbb8bc` (`CASE_FILES` binding, `ap-southeast-1`), written by the `CallSession` alarm | Written once, read by people (`GET /cases/<ticket_id>`, same bearer token as `/mcp`), kept after the call state is gone; never queried or updated. A failed alarm retries with backoff for at most 24 h, then logs it as given up — a storage outage never fails a ticket |
 | Metrics: per-minute buckets, last 60 minutes | `Metrics` actor, single instance `global` | Count, errors, refused, latency histogram per `kind:name`; served by `/metrics.json` |
 
 KV's job here is exactly the one thing it is good at: values that are read often,

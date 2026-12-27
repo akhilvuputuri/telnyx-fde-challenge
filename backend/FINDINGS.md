@@ -457,3 +457,30 @@ function).
 
 The same four calls 65 s apart, on the deployed fix: 0 degraded (before: 2 of 4). KV reads in the log took 591 and
 804 ms; the 804 ms read would have failed under the old 700 ms limit. A later call was answered from cache in 1 ms.
+
+## Spec 26: case files in object storage (backend only, not shipped)
+
+Built as specced: `[storage.cloudstorage.CASE_FILES]` in `backend/telnyx.toml`
+(bucket `merlion-parcel-casefiles-a8fbb8bc`, `ap-southeast-1`), the outbox in
+`CallSession` (ticket id + pending case file in one storage write, alarm for
+now), and `GET /cases/<ticket_id>` with the `/mcp` bearer token. The alarm
+writes `cases/<ticket_id>.json`, clears the entry, retries 5 s / 30 s / 2 min /
+every 10 min, gives up past 24 h with a `case_file_gave_up` log line, and
+records one storage span per attempt (ok | error, no file content).
+
+### What was not run
+
+- No ship/deploy: nothing here is live, and the storage binding was never
+  exercised against the real runtime.
+- **The binding in the alarm is unproven.** The Telnyx docs show
+  `[storage.cloudstorage.*]` bindings used from function code (`env.<BINDING>`
+  in the fetch handler). `CallSession.alarm()` reads the bucket from
+  `this.env` inside a Stateful Actor — no doc shows that path. The README
+  (backend, "Case files") says the same: the reviewer should test it live —
+  deploy, call `create_escalation_ticket`, then `GET /cases/<ticket_id>`.
+  If the binding is not injected into the actor's env, the alarm logs
+  `case_file_retry`/`case_file_gave_up` and the ticket still stands.
+- Alarm delivery timings under the real runtime (how the platform schedules
+  actor alarms after failures) are also unmeasured; the backoff logic and
+  give-up boundary are unit-tested against the same pure functions the
+  handler uses.

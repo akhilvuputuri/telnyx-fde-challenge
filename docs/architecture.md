@@ -30,7 +30,8 @@ flowchart TB
       parcel["Parcel actor<br>(one per tracking number)<br>status, slot, failure count, 15 min lock"]
       slot["DeliverySlot actor<br>(one per slot id)<br>capacity 3, 3 min holds, alarm expiry"]
       cprofile["CallerProfile actor<br>(one per phone digits)<br>call count, last verified parcel, name"]
-      session["CallSession actor<br>(one per conversation id)<br>verified parcel, ticket"]
+      session["CallSession actor<br>(one per conversation id)<br>verified parcel, ticket,<br>case-file outbox + alarm"]
+      bucket["Object storage bucket<br>merlion-parcel-casefiles-a8fbb8bc<br>one case file per ticket"]
       mactor["Metrics actor<br>(single instance: global)<br>per-minute buckets, last 60 min"]
       kv["KV namespace parcel-hotline-kv<br>key flags/v1, cached in memory 60 s"]
     end
@@ -56,6 +57,7 @@ flowchart TB
   mcp --> kv
   mcp --> mactor
   wh --> mactor
+  session -.->|"CallSession alarm writes cases/<id>.json<br>(retries up to 24 h, then gives up)"| bucket
   wactor -->|"GET /health/deep, GET /metrics.json<br>POST /mcp with no token, unsigned POST /webhook/variables"| health
   wactor -.->|"ALERT_URL is not configured: alerts are logged only"| operator
   operator --> health
@@ -66,6 +68,11 @@ flowchart TB
 
 Notes on the component diagram:
 
+- The ticket's case file (spec 26) lives in the private bucket
+  `merlion-parcel-casefiles-a8fbb8bc`, written once by the `CallSession`
+  actor's alarm (an outbox: the ticket write also queues the file, and the
+  alarm retries with backoff for at most 24 h before giving up), and read
+  back with the `/mcp` bearer token by `GET /cases/<ticket_id>`.
 - The assistant attaches two things to every conversation: its assistant-level
   `dynamic_variables` (identical to the webhook's safe defaults, so a webhook
   timeout changes nothing) and the MCP server settings. `extra_meta` is the

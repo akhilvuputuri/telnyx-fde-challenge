@@ -15,6 +15,7 @@ live at <https://parcel-hotline-a8fbb8bc-9.telnyxcompute.com>.
 | `/metrics.json` | GET (others 405) | Live call metrics from the `Metrics` actor (single instance named `global`): the last 5 and 60 minutes per name (`webhook:variables`, `mcp:<tool>`, `mcp:unauthorized`, `dep:kv`, `dep:actor`), each with `count`, `errors`, `refused`, `p50`, `p95`. Aggregates only — no phone numbers, tracking numbers or ids. No auth; `Cache-Control: no-store`; 503 when the actor is unreachable. |
 | `/webhook/variables` | POST (others 405) | The assistant's dynamic-variables webhook. Verifies Telnyx's Ed25519 signature over `` `${timestamp}|${rawBody}` `` (headers `telnyx-signature-ed25519`, `telnyx-timestamp`, key in `TELNYX_PUBLIC_KEY`), rejects timestamps older than 5 minutes, and answers within a 2.4 s budget (the assistant's webhook timeout is 3 s): on slow/failing dependencies it still returns 200 with safe defaults and logs `degraded: true` + reason. Response is `{"dynamic_variables": {...}}` with string values: `caller_known`, `first_name`, `call_count`, `open_tracking_number`, `verified` (always `"no"`), `reschedule_enabled`, `escalation_enabled`. Caller ID is used for the greeting only. |
 | `/mcp` | POST (others 405) | Stateless Streamable HTTP MCP, JSON responses (`webStandardStreamableHttp` transport, no session). Requires `Authorization: Bearer <MCP_TOKEN>`, compared in constant time. |
+| `/cases/<ticket_id>` | GET (others 405) | A stored case file (spec 26). Same bearer token as `/mcp`, same constant-time check. 200 with the JSON file, 401 (or 503 when `MCP_TOKEN` is unset), 400 for a malformed ticket id — the bucket is never touched for one — 404 for an unstored ticket, 503 when the read or the JSON parse fails. |
 
 ## Secrets to set
 
@@ -55,7 +56,9 @@ word gives `null`, never a partial number.
    the parcel moves and its old slot is freed; idempotent (repeat calls never
    take a second place).
 6. `create_escalation_ticket(reason, summary)` — one ticket per
-   conversation; repeating returns the same id.
+   conversation; repeating returns the same id. The ticket also queues a
+   case file in object storage (see [Case files](#case-files)); the reply
+   never waits for the bucket.
 
 Tools 2-5 check server-side (via the `CallSession` actor keyed by the
 conversation id in `params._meta`) that this conversation verified this
@@ -150,14 +153,55 @@ binds the same actor type (`CALL_TRACE`) and ships no class — see
 shared, who owns it, and why sharing beats a second store or a call back
 into the backend.
 
+## Case files
+
+Every escalation ticket has a case file in object storage: the private
+bucket `merlion-parcel-casefiles-a8fbb8bc` (region `ap-southeast-1`),
+bound as `CASE_FILES` in `telnyx.toml`. Object storage rather than KV or
+actor state, because the file is written once, read by people, and kept
+after the call state is gone — it is never queried or updated.
+
+The write path is an outbox. `ensureTicket` — which the
+`create_escalation_ticket` tool reaches for its one ticket per
+conversation — stores the pending case file (ticket id, created-at,
+conversation id, reason, summary, the verified tracking number if this
+conversation verified one, and the `parcel-trace` URL for the call) in the
+same storage write that stores the ticket id, then sets an alarm for now.
+The alarm writes `cases/<ticket_id>.json` (content type
+`application/json`) and clears the pending entry. A failure keeps the
+entry and retries with backoff — 5 s, 30 s, 2 min, then every 10 min, at
+most 24 h from creation, after which it logs `case_file_gave_up` and stops.
+One storage span per attempt — `ok` or `error`, with the `CASE_FILES.put`
+timing, and none of the file's content — lands in the conversation's trace.
+
+So the caller never waits for object storage (the tool replies with the
+ticket id before any bucket call), and a storage outage never fails a
+ticket: the worst a bucket outage can do is make the file late — or, past
+24 h, never, with the giving-up logged. Repeating
+`create_escalation_ticket` returns the same ticket id, adds no second
+pending entry, and never rewrites a stored file.
+
+**The binding was unproven when written.** The Telnyx docs show
+`[storage.cloudstorage.*]` bindings used from function code (`env.<BINDING>`
+in the fetch handler); this code reaches the bucket from inside a Stateful
+Actor's `alarm()` through `this.env`. That path was unproven when this was
+written: the reviewer should exercise it live (deploy, then
+`create_escalation_ticket` and `GET /cases/<ticket_id>`). If the binding is
+not injected into the actor's env, the alarm logs
+`case_file_retry`/`case_file_gave_up` and the ticket itself still stands.
+
 ## Layout
 
 ```
-telnyx.toml            umbrella manifest: 5 [[actors]] bindings + [storage.kv.FLAGS]
+telnyx.toml            umbrella manifest: 5 [[actors]] bindings +
+                       [storage.kv.FLAGS] + [storage.cloudstorage.CASE_FILES]
 telnyx-env.d.ts        generated by `telnyx-edge types`
 src/index.ts           routing only; re-exports the actor classes
 src/webhook.ts         dynamic-variables handler (budgeted, degrade-safe)
 src/mcp.ts             MCP transport + per-request logging
+src/cases.ts           GET /cases/<ticket_id> handler (bearer, 400/404/503)
+src/casefiles.ts       spec 26 pure helpers: object key, retry schedule, file
+                       shape, trace URL
 src/meta.ts            one reader for every _meta / webhook field: rejects
                        non-strings, empty strings and unfilled {{placeholders}};
                        conversation ids must be UUIDs; the usable telnyx_* value
@@ -176,8 +220,9 @@ src/trace.ts           span recording helpers: the 250 ms cap on the tool
                        path, the webhook's parallel write, trace_dropped
                        logging; recording never fails a response
 src/actors/*.ts        Parcel, DeliverySlot, CallerProfile, CallSession
-                       (verified parcel + ticket + call-trace spans, shared
-                       with the trace/ reference), Metrics
+                       (verified parcel + ticket + case-file outbox + alarm +
+                       call-trace spans, shared with the trace/ reference),
+                       Metrics
 tests/*.test.ts        node:test suite; tests/fakes.ts hosts the REAL actor
                        classes over an in-memory ctx/storage + alarm
 ```
@@ -186,7 +231,7 @@ tests/*.test.ts        node:test suite; tests/fakes.ts hosts the REAL actor
 
 ```bash
 npm install          # once
-npm test             # node --test tests/*.test.ts (~151 tests, <5 s)
+npm test             # node --test tests/*.test.ts (~177 tests, <5 s)
 npx tsc --noEmit     # strict typecheck (src + tests)
 ```
 
@@ -226,6 +271,9 @@ curl -sS -X POST $B/mcp \
   -H 'content-type: application/json' \
   -H 'accept: application/json, text/event-stream' \
   -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"verify_caller","arguments":{"tracking_number":"m p one zero zero one","postcode":"52 01 23"},"_meta":{"telnyx_conversation_id":"3f2504e0-4f89-11d3-9a0c-0305e82c3301","telnyx_call_control_id":"v3:CC-1234","telnyx_end_user_target":"+65 9123 4501"}}}'
+
+# a case file, once its alarm has landed (same token as /mcp):
+curl -sS $B/cases/T-1a2b3c4d -H "Authorization: Bearer $MCP_TOKEN"
 
 # webhook signature check: with TELNYX_PUBLIC_KEY set, requests without
 # telnyx-signature-ed25519 / telnyx-timestamp answer 401; garbage ours below.
