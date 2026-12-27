@@ -372,6 +372,68 @@ function signedWebhook(signer: ReturnType<typeof makeTestSigner>, payload: Recor
   };
 }
 
+test("the webhook warms the shared actor with a read-only RPC in parallel with the lookups", async () => {
+  const capture = captureLogs();
+  const deps = makeFakeDeps({ now: () => NOW });
+  const conversationId = testUuid("conv-s25-warm");
+  const sessionCalls: string[] = [];
+  let flagsResolved = false;
+  let releaseFlags: (() => void) | null = null;
+  const flagsGate = new Promise<void>((resolve) => {
+    releaseFlags = resolve;
+  });
+  const realFlagsGet = deps.flags.get.bind(deps.flags);
+  deps.flags.get = async (budget?: number) => {
+    await flagsGate;
+    const result = await realFlagsGet(budget);
+    flagsResolved = true;
+    return result;
+  };
+  const realSession = deps.session;
+  deps.session = (id: string) => {
+    const client = realSession(id);
+    if (id === conversationId) {
+      return {
+        ...client,
+        trace: async () => {
+          sessionCalls.push("trace");
+          return client.trace();
+        },
+        recordSpan: (span: TraceSpan) => {
+          sessionCalls.push("recordSpan");
+          return client.recordSpan(span);
+        },
+      };
+    }
+    return client;
+  };
+  try {
+    const signer = makeTestSigner();
+    const { body, headers } = signedWebhook(
+      signer,
+      { telnyx_end_user_target: "+65 9123 4501", telnyx_conversation_id: conversationId },
+      Math.floor(NOW / 1000),
+    );
+    const pending = handleVariablesWebhook(body, headers, {
+      requestId: "req-s25-warm",
+      deps,
+      publicKey: signer.publicKeyBase64,
+    });
+    // The first session RPC has already been issued: the flags lookup is
+    // still waiting on the gate, so the read-only warm call left first.
+    assert.deepEqual(sessionCalls, ["trace"]);
+    assert.equal(flagsResolved, false);
+    releaseFlags!();
+    const outcome = await pending;
+    assert.equal(outcome.status, 200);
+    await flush();
+    assert.equal(flagsResolved, true);
+    assert.deepEqual(sessionCalls, ["trace", "recordSpan"]);
+  } finally {
+    capture.restore();
+  }
+});
+
 test("one span write for the conversation, in parallel with the lookups", async () => {
   const capture = captureLogs();
   const deps = makeFakeDeps({ now: () => NOW });
@@ -444,7 +506,7 @@ test("the webhook never waits for the span write past its own answer", async () 
     });
     const elapsed = Date.now() - started;
     assert.equal(outcome.status, 200);
-    assert.equal(outcome.body["dynamic_variables"] !== undefined, true);
+    assert.ok("dynamic_variables" in outcome.body);
     assert.ok(elapsed < 200, `webhook waited ${elapsed}ms for the span write`);
     assert.equal(deps.traceSpans(conversationId), null);
     // Not degraded: the flags were fetched and served normally.
