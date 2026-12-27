@@ -61,12 +61,16 @@ test("the reschedule node offers the care desk when a tool says unavailable, the
   assert.match(text, /Ask which window the caller wants/);
 });
 
-test("the promise rule restricts the reply, not the routing", () => {
+test("the promise rule calls for the transition tool, never against tools in general", () => {
   // On calls every LLM edge is offered to the model as a transition tool, so
   // instructions that forbid tool calls silently stop routing (see
-  // assistant/README.md). The rule limits what the assistant may *say*.
-  assert.doesNotMatch(MAIN_PROMISE_RULE, /never call|do not call|without calling/i);
-  assert.doesNotMatch(MAIN_PROMISE_RULE, /do not use tools|no tools/i);
+  // assistant/README.md). Wording B (spec 33 correction) asks the model to
+  // call the transition tool when one exists, lets the sentence stand alone
+  // when it does not, and forbids only faking the hand-over with a parcel or
+  // booking tool — the exact failure the live chat round measured.
+  assert.match(MAIN_PROMISE_RULE, /in that same reply call the transition tool for the care desk when you have one/);
+  assert.match(MAIN_PROMISE_RULE, /never use a parcel or booking tool to reach the care desk/);
+  assert.doesNotMatch(MAIN_PROMISE_RULE, /never call|do not call|do not use tools|no tools/i);
 });
 
 // ---- the new chat-test checks (part 2) ----

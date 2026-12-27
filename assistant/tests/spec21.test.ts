@@ -47,8 +47,12 @@ test("the reschedule node offers the care desk when rescheduling is off, then ha
   assert.match(text, /reply with only the one short sentence/);
   assert.ok(!/raise a ticket/i.test(text), "the main assistant cannot offer a ticket any more");
   // The node keeps its tool guidance; no forbidding instructions were added.
+  // Wording B (spec 33 correction) adds the hand-over wording with "saying it
+  // without calling it" — an instruction to call the transition tool, not a
+  // tool ban — and forbids only reaching the care desk through a parcel or
+  // booking tool.
   assert.match(text, /[Cc]all list_delivery_slots/);
-  assert.doesNotMatch(text, /do not call|never call|without calling/i);
+  assert.doesNotMatch(text, /do not call|never call|do not use tools|no tools/i);
 });
 
 // The scenario-10 fixture: user turns plus ticket results, sniffed by shape.

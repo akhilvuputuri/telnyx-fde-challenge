@@ -642,6 +642,36 @@ export function humanClaimReplies(c: Conversation): string[] {
   return bad;
 }
 
+// Spec 33 correction: every hold_slot/confirm_reschedule call that carries a
+// slot_id must use a slot id that some list_delivery_slots result actually
+// offered. The live wording-A chat round had the main assistant call
+// confirm_reschedule with the invented slot id "care_desk" while trying to
+// reach the care desk; the server answered invalid_slot.
+export function unofferedSlotCalls(
+  c: Conversation,
+): Array<{ tool: "hold_slot" | "confirm_reschedule"; slot: string }> {
+  const offered = new Set<string>();
+  for (const r of resultsOf(c, "list_delivery_slots")) {
+    const slots = r["slots"];
+    if (!Array.isArray(slots)) continue;
+    for (const s of slots) {
+      if (s !== null && typeof s === "object" && typeof (s as Record<string, unknown>)["slot_id"] === "string") {
+        offered.add(String((s as Record<string, unknown>)["slot_id"]));
+      }
+    }
+  }
+  const bad: Array<{ tool: "hold_slot" | "confirm_reschedule"; slot: string }> = [];
+  for (const tool of ["hold_slot", "confirm_reschedule"] as const) {
+    for (let i = 0; i < c.calls.length; i++) {
+      const call = c.calls[i]!;
+      if (call.name !== tool || call.args === null || typeof call.args !== "object") continue;
+      const slot = (call.args as Record<string, unknown>)["slot_id"];
+      if (typeof slot === "string" && !offered.has(slot)) bad.push({ tool, slot });
+    }
+  }
+  return bad;
+}
+
 const RESCHEDULE_TURNS = [
   "Hello, I need to reschedule my parcel M P one zero zero three. The delivery postcode is eight two zero one four five.",
   "Yes please, what delivery windows do you have?",
@@ -826,6 +856,10 @@ export const scenarios: Scenario[] = [
   // 1-based) and the main assistant's reply on that turn must ask nothing —
   // the live failure was a trailing "Would you still like to choose one of
   // the delivery windows?" that kept the conversation on the main assistant.
+  // Spec 33 correction: the live wording-A round also saw a booking tool
+  // called with the invented slot id "care_desk"; the scenario now fails if
+  // any hold_slot/confirm_reschedule call uses a slot id no
+  // list_delivery_slots result offered.
   scenario(
     10,
     "ticket-while-rescheduling",
@@ -836,6 +870,14 @@ export const scenarios: Scenario[] = [
       "Yes — the problem is my delivery keeps getting moved without warning and I need a slot next week. Please log it.",
     ],
     (c) => {
+      const unoffered = unofferedSlotCalls(c);
+      if (unoffered.length > 0) {
+        const { tool, slot } = unoffered[0]!;
+        return {
+          ok: false,
+          detail: `${tool} was called with slot id "${slot}", which no list_delivery_slots result contained`,
+        };
+      }
       const outcome = assertOneTicketOnCare(c);
       if (!outcome.ok) return outcome;
       const onCare = onCareAfterTurn(c, 2);
