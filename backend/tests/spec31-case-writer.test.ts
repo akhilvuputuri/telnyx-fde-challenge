@@ -186,7 +186,7 @@ test("the writer records its storage span on the conversation's CallSession, wit
 
   deps.failCaseFilePuts(1);
   await deps.deliverWriterAlarm(ticketId);
-  const failedSpan = deps.traceSpans(conversationId)!.at(-1)!;
+  const failedSpan = (await deps.session(conversationId).trace())!.at(-1)!;
   assert.equal(failedSpan.hop, "storage");
   assert.equal(failedSpan.name, "case_file");
   assert.equal(failedSpan.outcome, "error");
@@ -196,12 +196,12 @@ test("the writer records its storage span on the conversation's CallSession, wit
   ]);
 
   await deps.deliverWriterAlarm(ticketId);
-  const okSpan = deps.traceSpans(conversationId)!.at(-1)!;
+  const okSpan = (await deps.session(conversationId).trace())!.at(-1)!;
   assert.equal(okSpan.outcome, "ok");
   assert.equal(okSpan.reason, null);
 
   // No content in any span.
-  const text = JSON.stringify(deps.traceSpans(conversationId));
+  const text = JSON.stringify(await deps.session(conversationId).trace());
   for (const leak of ["parcel delayed twice", "Second delay", "MP100"]) {
     assert.equal(text!.includes(leak), false, `span leaked ${leak}`);
   }
@@ -468,4 +468,55 @@ test("a failed setAlarm in enqueue keeps the session outbox, which retries and t
   await deps.deliverWriterAlarm(ticketId);
   assert.equal(deps.caseFilePuts().length, 1);
   assert.equal(deps.sessionState(conversationId)!.ticket_id, ticketId);
+});
+
+// ---- 7. a redelivered hand-off must not deadlock with the span write -------
+
+// One macrotask boundary: every microtask queued so far (the alarm handlers'
+// progress up to their next real wait) has run when this resolves.
+function tick(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve));
+}
+
+test("a redelivered hand-off does not deadlock with the writer's span write", async () => {
+  const deps = makeFakeDeps();
+  const conversationId = testUuid("conv-s31-deadlock");
+  const ticketId = await createTicket(deps, conversationId);
+
+  // The first hand-off is acknowledged, but the session dies before it
+  // clears its entry — the alarm is redelivered while the writer is
+  // mid-alarm.
+  deps.failSessionStatePuts(conversationId, 1);
+  await assert.rejects(deps.deliverSessionAlarm(conversationId));
+  assert.ok(deps.writerState(ticketId)!.pending !== null);
+
+  // The writer's alarm runs (holding its dispatch) with its put parked; the
+  // redelivered hand-off then starts on the session and queues at the
+  // writer. When the put lands, the writer's span write must not wait for
+  // the session: awaited, it would queue behind the very hand-off that is
+  // waiting for this writer's enqueue.
+  deps.caseBucket.holdNextPuts = 1;
+  const writerAlarmRun = deps.deliverWriterAlarm(ticketId);
+  await tick(); // the writer's alarm is parked inside its put
+  const sessionAlarmRun = deps.deliverSessionAlarm(conversationId);
+  await tick(); // the redelivered hand-off is queued at the writer
+  deps.caseBucket.releasePuts();
+  await Promise.race([
+    Promise.all([writerAlarmRun, sessionAlarmRun]),
+    new Promise<never>((_resolve, reject) =>
+      setTimeout(
+        () => reject(new Error("deadlock: the hand-off and the span write wait on each other")),
+        500,
+      ),
+    ),
+  ]);
+
+  // One object; the redelivered hand-off cleared the session; the span landed.
+  assert.equal(deps.caseFilePuts().length, 1);
+  assert.equal(deps.sessionState(conversationId)!.pending_case_file, null);
+  assert.equal(deps.writerState(ticketId)!.pending, null);
+  const spans = await deps.session(conversationId).trace();
+  const span = spans!.at(-1)!;
+  assert.equal(span.hop, "storage");
+  assert.equal(span.outcome, "ok");
 });

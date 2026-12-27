@@ -160,7 +160,7 @@ test("the writer records a storage span on success, without any file content", a
   await deps.deliverSessionAlarm(conversationId);
   await deps.deliverWriterAlarm(ticketId);
 
-  const spans = deps.traceSpans(conversationId);
+  const spans = await deps.session(conversationId).trace();
   assert.ok(spans !== null);
   const span = spans!.at(-1)!;
   assert.equal(span.hop, "storage");
@@ -197,7 +197,7 @@ test("a failed write keeps the writer entry and retries with backoff, then succe
   assert.ok(retryAt! < Date.now() + 5_500, `retry too late: ${retryAt}`);
 
   // The failed attempt is spanned as an error, still without content.
-  const failedSpan = deps.traceSpans(conversationId)!.at(-1)!;
+  const failedSpan = (await deps.session(conversationId).trace())!.at(-1)!;
   assert.equal(failedSpan.outcome, "error");
   assert.deepEqual(failedSpan.deps, [
     { dep: "CASE_FILES.put", ms: failedSpan.deps[0]!.ms, outcome: "error" },
@@ -414,7 +414,7 @@ test("spec 30: a failed case-file write spans the fixed code storage_error, mess
   deps.caseBucket.failNextPuts = 1;
   await deps.deliverWriterAlarm(ticketId);
 
-  const spans = deps.traceSpans(conversationId)!;
+  const spans = (await deps.session(conversationId).trace())!;
   const span = spans.at(-1)!;
   assert.equal(span.outcome, "error");
   assert.equal(span.reason, "storage_error");

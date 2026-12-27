@@ -203,8 +203,12 @@ only hide that. Since spec 31 the write path is two actors:
   a redelivered enqueue (a session crash between the acknowledgement and
   the clear) cannot schedule a second write. One storage span per attempt —
   `ok` or `error`, with the `CASE_FILES.put` timing, and none of the file's
-  content — is reported back through `CallSession.recordSpan`; losing a
-  span never causes a second write. A failed attempt spans the fixed code
+  content — is reported back through `CallSession.recordSpan`. The span
+  write is started, never awaited: awaiting it would let the writer's alarm
+  queue behind the conversation's `CallSession`, which on a redelivered
+  hand-off is itself waiting for this writer's `enqueue` — a deadlock.
+  Losing a span is allowed and its rejection is handled, so it never
+  causes a second write. A failed attempt spans the fixed code
   `storage_error`, never the raw storage error (the trace page is public,
   so the message — which can name the bucket — stays in the log lines).
 

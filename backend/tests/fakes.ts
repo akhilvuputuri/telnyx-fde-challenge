@@ -537,10 +537,12 @@ export function makeFakeDeps(opts: FakeDepsOptions = {}): FakeDeps {
       const entry = sessions.get(conversationId);
       if (entry === undefined) return;
       const info: AlarmInfo = { retryCount: 0, isRetry: false };
-      // Delivered without the session mutex, so a test can run session
-      // methods while the alarm handler is parked inside a dependency wait
-      // (the review's lost-update scenario).
-      await entry.actor.alarm(info);
+      // Delivered through the instance mutex: an alarm is just another
+      // method on the instance, so it holds the same one-call-at-a-time
+      // dispatch the RPC methods queue on. A parked dependency wait inside
+      // the handler therefore blocks the instance's other calls, as the
+      // execution model promises.
+      await entry.mutex.run(() => entry.actor.alarm(info));
     },
 
     sessionState: (conversationId: string): SessionState | null => {
@@ -584,10 +586,9 @@ export function makeFakeDeps(opts: FakeDepsOptions = {}): FakeDeps {
       const entry = writers.get(ticketId);
       if (entry === undefined) return;
       const info: AlarmInfo = { retryCount: 0, isRetry: false };
-      // Delivered without the writer mutex, so a test can run other work
-      // while the alarm handler is parked inside a dependency wait (the
-      // parked bucket put of spec 31).
-      await entry.actor.alarm(info);
+      // Delivered through the instance mutex, exactly as the session alarm
+      // is: one method at a time per instance.
+      await entry.mutex.run(() => entry.actor.alarm(info));
     },
 
     writerState: (ticketId: string): CaseWriterState | null => {

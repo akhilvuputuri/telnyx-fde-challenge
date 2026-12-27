@@ -189,12 +189,17 @@ export class CaseWriter extends StatefulActor {
       error = errorMessage(err);
     }
     const putMs = Date.now() - putStart;
-    try {
-      // The alarm has no HTTP request behind it; an empty request_id marks
-      // that in the span (the span whitelist keeps request_id a string).
-      // The span carries a fixed code: the trace page is public, so the raw
-      // storage error (which can name the bucket) stays in the log line.
-      await this.env.CALL_SESSION.idFromName(pending.conversation_id).recordSpan({
+    // The span write is started, not awaited: awaiting it would let this
+    // alarm queue behind the conversation's CallSession, which on a
+    // redelivered hand-off is itself waiting for this writer's enqueue — a
+    // cycle. Losing a span is allowed (spec 31, item 3), so the rejection
+    // is handled here and the alarm goes on.
+    // The alarm has no HTTP request behind it; an empty request_id marks
+    // that in the span (the span whitelist keeps request_id a string).
+    // The span carries a fixed code: the trace page is public, so the raw
+    // storage error (which can name the bucket) stays in the log line.
+    this.env.CALL_SESSION.idFromName(pending.conversation_id)
+      .recordSpan({
         at: putStart,
         hop: "storage",
         name: "case_file",
@@ -203,10 +208,10 @@ export class CaseWriter extends StatefulActor {
         reason: outcome === "ok" ? null : "storage_error",
         duration_ms: putMs,
         deps: [{ dep: "CASE_FILES.put", ms: putMs, outcome }],
-      } satisfies TraceSpan);
-    } catch {
-      // even the span write failing must not break the retry schedule
-    }
+      } satisfies TraceSpan)
+      .catch(() => {
+        // a lost span never breaks the retry schedule or causes a second write
+      });
     return { outcome, error };
   }
 }
