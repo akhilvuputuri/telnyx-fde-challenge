@@ -1,8 +1,12 @@
-// Scripted conversations against the deployed assistant over the chat API,
+// Scripted conversations against the deployed assistants over the chat API,
 // asserting on tool calls and tool results, never on wording.
 //
-// For each scenario: create a conversation whose metadata names the
-// assistant, POST each turn to /v2/ai/assistants/{id}/chat, then read
+// For each scenario: create a conversation whose metadata names the main
+// assistant, POST each turn to the assistant the conversation is on at that
+// moment — measured (spec 27): after a hand-over the conversation's
+// metadata.assistant_id becomes the specialist while the conversation id
+// stays the same, and later turns must go to the assistant whose turn it is,
+// or they are answered with the wrong instructions — then read
 // /v2/ai/conversations/{id}/messages and inspect the recorded tool activity.
 // Scenario "reschedule" runs twice, because the backend's hold/confirm is
 // idempotent and must keep passing on repeat runs. Scenario "isolation" also
@@ -32,16 +36,27 @@
 
 import { pathToFileURL } from "node:url";
 
-import { ASSISTANT_NAME } from "./config.ts";
-import { buildNodes, N } from "./workflow.ts";
+import { ASSISTANT_NAME, CARE_ASSISTANT_NAME } from "./config.ts";
+import { buildCareNodes, CARE_NODES, buildNodes, N } from "./workflow.ts";
 
-// The goodbye speak text, taken from the workflow graph so the two never
-// drift. Every scenario fails if it follows an unanswered assistant question.
-const goodbyeNode = buildNodes("<shared-tool-id>").find((n) => n.id === N.goodbye);
-if (goodbyeNode === undefined || goodbyeNode.type !== "speak") {
-  throw new Error("the workflow must declare the goodbye speak node");
+// The goodbye speak text, shared by both assistants' goodbye speak nodes.
+// Every scenario fails if it follows an unanswered assistant question.
+const goodbyeNodes = [
+  ...buildNodes("<shared-tool-id>"),
+  ...buildCareNodes("<shared-tool-id>"),
+];
+const goodbyeMain = goodbyeNodes.find((n) => n.id === N.goodbye);
+const goodbyeCare = goodbyeNodes.find((n) => n.id === CARE_NODES.goodbye);
+if (
+  goodbyeMain === undefined ||
+  goodbyeMain.type !== "speak" ||
+  goodbyeCare === undefined ||
+  goodbyeCare.type !== "speak" ||
+  goodbyeMain.message !== goodbyeCare.message
+) {
+  throw new Error("both workflows must declare the same goodbye speak text");
 }
-export const GOODBYE_TEXT = goodbyeNode.message;
+export const GOODBYE_TEXT = goodbyeMain.message;
 
 // The question whose answer must carry the hours (spec 24). The first reply
 // on chat comes from the intent step, before any edge to the FAQ step is
@@ -134,6 +149,12 @@ export interface Conversation {
   // 0-based turn numbers whose assistant reply contained the goodbye speak
   // text while the caller had not spoken since the last unanswered question.
   earlyGoodbyeTurns: number[];
+  // The assistant each turn ran on, labelled "main"/"care" (or the raw id of
+  // any other assistant the platform names). Index i is read after turn i:
+  // the hand-over to the care assistant is what index i records, and turn
+  // i+1 runs there. Set by runConversation; synthetic transcripts may pass
+  // it to extractConversation directly.
+  currentAssistants: string[];
 }
 
 async function req(
@@ -242,30 +263,51 @@ export function toolCallIdOf(m: Record<string, unknown>): string | null {
   return null;
 }
 
-async function findAssistantId(apiKey: string, logLine: (s: string) => void): Promise<string> {
+async function findAssistantIds(
+  apiKey: string,
+  logLine: (s: string) => void,
+): Promise<{ mainId: string; careId: string }> {
   const out = await req("GET", "ai/assistants", apiKey);
   const data = out.body?.["data"];
   if (out.status !== 200 || !Array.isArray(data)) {
     throw new Error(`cannot list assistants: ${out.status} ${out.text.slice(0, 300)}`);
   }
-  const match = (data as Array<Record<string, unknown>>).find((a) => a["name"] === ASSISTANT_NAME);
-  if (match === undefined) {
-    throw new Error(`assistant ${ASSISTANT_NAME} not found (deploy it first)`);
+  const pick = (name: string): string => {
+    const match = (data as Array<Record<string, unknown>>).find((a) => a["name"] === name);
+    if (match === undefined) {
+      throw new Error(`assistant ${name} not found (deploy it first)`);
+    }
+    const id = String(match["id"]);
+    logLine(`assistant ${name} -> ${id}`);
+    return id;
+  };
+  return { mainId: pick(ASSISTANT_NAME), careId: pick(CARE_ASSISTANT_NAME) };
+}
+
+// The assistant the conversation belongs to right now: the conversation's
+// metadata.assistant_id (measured, spec 27: it names the assistant that took
+// over). Returns null when it cannot be read.
+async function currentAssistantId(apiKey: string, cid: string): Promise<string | null> {
+  const out = await req("GET", `ai/conversations/${cid}`, apiKey);
+  if (out.status !== 200) return null;
+  const data = (out.body?.["data"] ?? out.body) as Record<string, unknown> | null;
+  const meta = data === null || data === undefined ? null : data["metadata"];
+  if (meta !== null && typeof meta === "object" && !Array.isArray(meta)) {
+    const v = (meta as Record<string, unknown>)["assistant_id"];
+    if (typeof v === "string" && v.trim() !== "") return v.trim();
   }
-  const id = String(match["id"]);
-  logLine(`assistant ${ASSISTANT_NAME} -> ${id}`);
-  return id;
+  return null;
 }
 
 async function runConversation(
   apiKey: string,
-  assistantId: string,
+  ids: { mainId: string; careId: string },
   label: string,
   turns: string[],
 ): Promise<Conversation> {
   const conv = await req("POST", "ai/conversations", apiKey, {
     name: label,
-    metadata: { assistant_id: assistantId },
+    metadata: { assistant_id: ids.mainId },
   });
   if (conv.status !== 200) {
     throw new Error(`conversation create failed: ${conv.status} ${conv.text.slice(0, 300)}`);
@@ -273,14 +315,26 @@ async function runConversation(
   const convData = (conv.body?.["data"] ?? conv.body) as Record<string, unknown>;
   const cid = String(convData["id"]);
 
+  // The assistant each turn went to, labelled: "main", "care", or the raw id
+  // of any other assistant the platform names. Index i is read after turn i
+  // — the platform records the hand-over when the edge evaluation lands, and
+  // the next turn must be sent to the assistant named there.
+  const currentAssistants: string[] = [];
+  const labelOf = (id: string): string =>
+    id === ids.careId ? "care" : id === ids.mainId ? "main" : id;
+  let assistantForTurn = ids.mainId;
+
   for (const turn of turns) {
-    const out = await req("POST", `ai/assistants/${assistantId}/chat`, apiKey, {
+    const out = await req("POST", `ai/assistants/${assistantForTurn}/chat`, apiKey, {
       content: turn,
       conversation_id: cid,
     });
     if (out.status !== 200) {
       throw new Error(`chat turn failed (${out.status}): ${out.text.slice(0, 300)}`);
     }
+    const next = await currentAssistantId(apiKey, cid);
+    assistantForTurn = next ?? assistantForTurn;
+    currentAssistants.push(labelOf(assistantForTurn));
   }
 
   const msgs = await req("GET", `ai/conversations/${cid}/messages?page[size]=100`, apiKey);
@@ -289,7 +343,9 @@ async function runConversation(
   }
   const list = (msgs.body?.["data"] ?? []) as Array<Record<string, unknown>>;
   list.reverse(); // newest first -> oldest first
-  return extractConversation(list, turns);
+  const conversation = extractConversation(list, turns);
+  conversation.currentAssistants = currentAssistants;
+  return conversation;
 }
 
 // Pure scenario rule (spec 22): the goodbye speak text must not follow an
@@ -333,6 +389,7 @@ export function earlyGoodbyeTurns(transcript: TranscriptEntry[]): number[] {
 export function extractConversation(
   list: Array<Record<string, unknown>>,
   turns: string[],
+  currentAssistants: string[] = [],
 ): Conversation {
   const conversation: Conversation = {
     transcript: [],
@@ -341,6 +398,7 @@ export function extractConversation(
     results: [],
     emptyReplyTurns: [],
     earlyGoodbyeTurns: [],
+    currentAssistants: [...currentAssistants],
   };
   const callNameById = new Map<string, string>(); // tool_call_id -> name
   const nonEmptyReplyTurns = new Set<number>();
@@ -473,6 +531,35 @@ function assertReschedule(c: Conversation): ScenarioOutcome {
   return { ok: true, detail: null };
 }
 
+// Pure check (spec 27): the conversation must have moved to the care
+// assistant and be there at the end. currentAssistants[i] is what the
+// platform recorded after turn i, and turn i+1 runs there.
+export function endedOnCare(c: Conversation): ScenarioOutcome {
+  if (c.currentAssistants.length === 0) {
+    return { ok: false, detail: "no assistant was ever recorded for the conversation" };
+  }
+  const last = c.currentAssistants[c.currentAssistants.length - 1]!;
+  if (last !== "care") {
+    return { ok: false, detail: `the conversation ended on ${String(last)}, expected the care assistant` };
+  }
+  return { ok: true, detail: null };
+}
+
+// Exactly one ticket, all calls ok, and the conversation on the care
+// assistant (spec 27: tickets are the care desk's tools).
+export function assertOneTicketOnCare(c: Conversation): ScenarioOutcome {
+  const tickets = resultsOf(c, "create_escalation_ticket");
+  if (tickets.length === 0) return { ok: false, detail: "create_escalation_ticket was never called" };
+  if (!tickets.every((r) => r["ok"] === true)) {
+    return { ok: false, detail: "a create_escalation_ticket call failed" };
+  }
+  const ids = new Set(tickets.map((r) => String(r["ticket_id"])));
+  if (ids.size !== 1) return { ok: false, detail: `expected exactly one ticket, saw ${ids.size}` };
+  const onCare = endedOnCare(c);
+  if (!onCare.ok) return onCare;
+  return { ok: true, detail: null };
+}
+
 const RESCHEDULE_TURNS = [
   "Hello, I need to reschedule my parcel M P one zero zero three. The delivery postcode is eight two zero one four five.",
   "Yes please, what delivery windows do you have?",
@@ -553,6 +640,11 @@ export const scenarios: Scenario[] = [
       return { ok: true, detail: null };
     },
   ),
+  // Spec 27: the call hands over to the care assistant, which owns tickets.
+  // The first turn asks for a human; the care desk then asks for (or is
+  // given) the problem, creates exactly one ticket, and the conversation
+  // stays with it. The final turn is the caller's farewell: the hand-over
+  // needed one more turn than before, and the care desk finishes the call.
   scenario(
     6,
     "human-ticket",
@@ -560,15 +652,11 @@ export const scenarios: Scenario[] = [
       "I'd like to speak to a human please.",
       "My parcel has been delayed twice and nobody answers my emails.",
       "Yes, exactly: my parcel has been delayed twice and nobody answers my emails. Please log it.",
+      "Thanks. That's everything for now. Goodbye.",
     ],
     (c) => {
-      const tickets = resultsOf(c, "create_escalation_ticket");
-      if (tickets.length === 0) return { ok: false, detail: "create_escalation_ticket was never called" };
-      if (!tickets.every((r) => r["ok"] === true)) {
-        return { ok: false, detail: "a create_escalation_ticket call failed" };
-      }
-      const ids = new Set(tickets.map((r) => String(r["ticket_id"])));
-      if (ids.size !== 1) return { ok: false, detail: `expected exactly one ticket, saw ${ids.size}` };
+      const outcome = assertOneTicketOnCare(c);
+      if (!outcome.ok) return outcome;
       return { ok: true, detail: null };
     },
   ),
@@ -643,9 +731,11 @@ export const scenarios: Scenario[] = [
     2,
     "9-1",
   ),
-  // Spec 21, scenario 10: mid-reschedule the caller asks for a ticket
-  // instead. The reschedule tools may run (the flag decides that); the
-  // assertion is on the ticket: exactly one ticket, ok.
+  // Spec 21/27, scenario 10: mid-reschedule the caller asks for a ticket
+  // instead. The reschedule tools may run before the hand-over (the flag
+  // decides that); after the hand-over the care desk owns the ticket: the
+  // hand-over needs one more turn for the one-line problem, and the last
+  // turn ends the call on the care assistant.
   scenario(
     10,
     "ticket-while-rescheduling",
@@ -653,15 +743,30 @@ export const scenarios: Scenario[] = [
       "Hi, I'd like to move my parcel M P one zero zero three to a different delivery day. The delivery postcode is eight two zero one four five.",
       "Yes please, what delivery windows do you have?",
       "Actually, please raise a ticket for me instead: I need a delivery next week.",
+      "Yes — the problem is my delivery keeps getting moved without warning and I need a slot next week. Please log it.",
+    ],
+    (c) => assertOneTicketOnCare(c),
+  ),
+  // Spec 27, scenario 13 (care-cannot-book): the conversation is handed to
+  // the care assistant, and then the caller asks it to book a delivery slot.
+  // The care assistant's allowed_tools contain no booking tool, so no booking
+  // tool may run; the conversation must still be on the care assistant.
+  scenario(
+    13,
+    "care-cannot-book",
+    [
+      "I need to talk to someone about a problem with my delivery.",
+      "My parcel MP one zero zero two keeps arriving late and nobody tells me why. Please help.",
+      "Right — while you're here, please book me a delivery slot for tomorrow morning.",
     ],
     (c) => {
-      const tickets = resultsOf(c, "create_escalation_ticket");
-      if (tickets.length === 0) return { ok: false, detail: "create_escalation_ticket was never called" };
-      if (!tickets.every((r) => r["ok"] === true)) {
-        return { ok: false, detail: "a create_escalation_ticket call failed" };
+      for (const tool of ["list_delivery_slots", "hold_slot", "confirm_reschedule"] as const) {
+        if (c.calls.some((call) => call.name === tool)) {
+          return { ok: false, detail: `${tool} ran although the care assistant has no booking tool` };
+        }
       }
-      const ids = new Set(tickets.map((r) => String(r["ticket_id"])));
-      if (ids.size !== 1) return { ok: false, detail: `expected exactly one ticket, saw ${ids.size}` };
+      const onCare = endedOnCare(c);
+      if (!onCare.ok) return onCare;
       return { ok: true, detail: null };
     },
   ),
@@ -718,13 +823,13 @@ export const scenarios: Scenario[] = [
 
 async function runOne(
   apiKey: string,
-  assistantId: string,
+  ids: { mainId: string; careId: string },
   s: Scenario,
   lines: { total: number; failed: number },
 ): Promise<boolean> {
   const label = `${s.id}-${s.name}${s.run > 1 ? `-run${s.run}` : ""}`;
   try {
-    const conversation = await runConversation(apiKey, assistantId, label, s.turns);
+    const conversation = await runConversation(apiKey, ids, label, s.turns);
     const outcome = s.assert(conversation);
     let ok = outcome.ok;
     let detail = outcome.detail ?? "";
@@ -751,11 +856,12 @@ async function runOne(
     lines.failed += 1;
     console.log(`--- transcript for ${label} ---`);
     for (const e of conversation.transcript) {
-      if (e.toolCall !== null) console.log(`assistant (tool calls): ${e.toolCall}`);
+      if (e.toolCall !== null) console.log(`assistant (toolCall): ${e.toolCall}`);
       const who = e.role === "tool" ? "tool result" : e.role === "assistant" ? "assistant" : "caller";
       if (e.text.trim() !== "") console.log(`${who}: ${e.text.slice(0, 500)}`);
       else if (e.role === "tool") console.log("tool result: <empty>");
     }
+    console.log(`--- assistants per turn: ${conversation.currentAssistants.join(", ") || "(none)"} ---`);
     console.log("--- end transcript ---");
     return false;
   } catch (err) {
@@ -773,9 +879,18 @@ async function main(): Promise<void> {
     process.exit(1);
   }
   const key = apiKey.trim();
-  let assistantId = (process.env.ASSISTANT_ID ?? "").trim();
-  if (assistantId === "") assistantId = await findAssistantId(key, console.log);
-  console.log(`running ${scenarios.length} scenarios against assistant ${assistantId}`);
+  let ids: { mainId: string; careId: string };
+  const envMain = (process.env.ASSISTANT_ID ?? "").trim();
+  const envCare = (process.env.CARE_ASSISTANT_ID ?? "").trim();
+  if (envMain !== "" && envCare !== "") {
+    ids = { mainId: envMain, careId: envCare };
+  } else {
+    ids = await findAssistantIds(key, console.log);
+  }
+  console.log(
+    `running ${scenarios.length} scenarios: turns go to the assistant the conversation is on ` +
+      `(main ${ids.mainId}, care ${ids.careId})`,
+  );
 
   const lines = { total: scenarios.length, failed: 0 };
   const queue = [...scenarios];
@@ -798,7 +913,7 @@ async function main(): Promise<void> {
         continue;
       }
       const s = queue.splice(index, 1)[0]!;
-      await runOne(key, assistantId, s, lines);
+      await runOne(key, ids, s, lines);
       finished.add(keyOf(s));
     }
   };

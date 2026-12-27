@@ -297,3 +297,50 @@ test("validateToolScoping: the two lists cover all six tools, unknown names reje
     /care assistant allowed_tools: must not be empty/,
   );
 });
+
+// ---- chat-test helpers (spec 27, part 4) ----
+
+import { assertOneTicketOnCare, endedOnCare, extractConversation } from "../chat-test.ts";
+import type { ScenarioOutcome } from "../chat-test.ts";
+
+const outcome = (ok: boolean, detail: string | null): ScenarioOutcome => ({ ok, detail });
+
+type Message = Record<string, unknown>;
+
+test("endedOnCare: only a conversation that ended on the care assistant passes", () => {
+  assert.deepEqual(endedOnCare(extractConversation([], [], ["care"])), outcome(true, null));
+  assert.deepEqual(
+    endedOnCare(extractConversation([], [], ["main", "care"])),
+    outcome(true, null),
+  );
+  const notOnCare = endedOnCare(extractConversation([], [], ["main", "main"]));
+  assert.equal(notOnCare.ok, false);
+  assert.match(notOnCare.detail ?? "", /expected the care assistant/);
+  assert.equal(endedOnCare(extractConversation([], [], []))!.ok, false);
+});
+
+test("assertOneTicketOnCare: one ok ticket on care passes; two ids, failures or no care fail", () => {
+  const ticket = (id: string): string => JSON.stringify({ ok: true, ticket_id: id, say: `Ticket ${id}.` });
+  const withTicket = (ids: string[], ok = true): Message[] => {
+    const msgs: Message[] = [];
+    for (const id of ids) {
+      msgs.push({ role: "user", text: "please raise a ticket" });
+      msgs.push({ role: "assistant", text: "", tool_calls: [{ id: `c-${id}`, type: "function", function: { name: "create_escalation_ticket", arguments: "{}" } }] });
+      msgs.push({ role: "tool", text: JSON.stringify({ ok, ticket_id: id, say: "x" }), tool_call_id: `c-${id}` });
+    }
+    return msgs;
+  };
+  const good = extractConversation(withTicket(["TK-1"]), [], ["main", "care"]);
+  assert.deepEqual(assertOneTicketOnCare(good), outcome(true, null));
+
+  const twoIds = assertOneTicketOnCare(extractConversation(withTicket(["TK-1", "TK-2"]), [], ["main", "care"]));
+  assert.equal(twoIds.ok, false);
+  assert.match(twoIds.detail ?? "", /exactly one ticket/);
+
+  const failedCall = extractConversation(withTicket(["TK-1"], false), [], ["main", "care"]);
+  assert.match(assertOneTicketOnCare(failedCall).detail ?? "", /failed/);
+
+  const neverOnCare = assertOneTicketOnCare(extractConversation(withTicket(["TK-1"]), [], ["main", "main"]));
+  assert.equal(neverOnCare.ok, false);
+  assert.match(neverOnCare.detail ?? "", /expected the care assistant/);
+});

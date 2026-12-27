@@ -87,22 +87,27 @@ test("scenario 10 verifies MP1003 / 820145 and pivots with the prescribed senten
   );
 });
 
+// The conversation the platform records after each turn: the hand-over to the
+// care assistant lands before the last two turns (spec 27).
+const careFrom = (turn: number): string[] =>
+  scenario10!.turns.map((_, i) => (i >= turn ? "care" : "main"));
+
 test("scenario 10 passes on one ok ticket and fails otherwise", () => {
   const passing: ScenarioOutcome = scenario10!.assert(
-    extractConversation(ticketsTranscript(["TK-8801"]), scenario10!.turns),
+    extractConversation(ticketsTranscript(["TK-8801"]), scenario10!.turns, careFrom(2)),
   );
   assert.deepEqual(passing, { ok: true, detail: null });
 
   // Two different ticket ids must fail the scenario.
   const twoIds = scenario10!.assert(
-    extractConversation(ticketsTranscript(["TK-8801", "TK-8802"]), scenario10!.turns),
+    extractConversation(ticketsTranscript(["TK-8801", "TK-8802"]), scenario10!.turns, careFrom(2)),
   );
   assert.equal(twoIds.ok, false);
   assert.match(twoIds.detail ?? "", /exactly one ticket/);
 
   // A failed ticket call must fail too.
   const failed = scenario10!.assert(
-    extractConversation(ticketsTranscript(["TK-8801"], false), scenario10!.turns),
+    extractConversation(ticketsTranscript(["TK-8801"], false), scenario10!.turns, careFrom(2)),
   );
   assert.equal(failed.ok, false);
   assert.match(failed.detail ?? "", /failed/);
@@ -112,8 +117,17 @@ test("scenario 10 passes on one ok ticket and fails otherwise", () => {
     extractConversation(
       scenario10!.turns.map((t, i) => ({ role: "assistant", text: `Reply ${i + 1}.` })),
       scenario10!.turns,
+      careFrom(2),
     ),
   );
   assert.equal(none.ok, false);
   assert.match(none.detail ?? "", /never called/);
+
+  // A ticket is not enough: if the conversation never reached the care
+  // assistant, the scenario fails on the hand-over, not the ticket.
+  const notOnCare = scenario10!.assert(
+    extractConversation(ticketsTranscript(["TK-8801"]), scenario10!.turns, ["main", "main", "main", "main"]),
+  );
+  assert.equal(notOnCare.ok, false);
+  assert.match(notOnCare.detail ?? "", /expected the care assistant/);
 });
