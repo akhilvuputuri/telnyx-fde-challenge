@@ -13,7 +13,10 @@ This page is the short list, in plain sentences.
   [`assistant/validate.ts`](../assistant/validate.ts) enforces that offline
   before every deploy. Live: the main assistant cannot create a ticket because
   the tool is not on its list, the care desk owns `create_escalation_ticket`,
-  and chat scenarios 6, 10 and 13 pass in every round.
+  and what held in every round is the tool scoping — in all 60 live runs after
+  the last assistant change, no booking tool ran on the care desk. The LLM
+  edge judging is what misfired: scenario 10 failed twice (one late
+  hand-over, one early goodbye) and scenario 7 once — 3 of the 60 runs.
 - **Storage bindings reach inside a Stateful Actor's `alarm()`.** The docs show
   `[storage.cloudstorage.*]` bindings used from function code (`env.<BINDING>`
   in the fetch handler); no doc shows a binding inside an actor. It works: the
@@ -40,12 +43,15 @@ This page is the short list, in plain sentences.
   assistant with it answered `422`. The care desk runs `zai-org/GLM-5.2`;
   `GLM-5.3-Flash` is on the assistants' list and runs the main flow.
 - **On chat, LLM edges are judged in a separate call after each reply.** That is
-  the mechanism behind every live chat failure so far: the goodbye edge fired as
-  soon as the task was done ("has nothing further", spec 22), and the hand-over
-  edge waited on a reply that ended in a question (spec 29). After the last
-  assistant change it chose wrong in 3 of 60 live runs — 2 early goodbyes and
-  1 hand-over a turn late (rounds 15/15, 15/15, 14/15, 13/15). On calls the same
-  edges are offered to the model as transition tools inside the reply turn.
+  the mechanism behind the early goodbyes and the late hand-overs: the goodbye
+  edge fired as soon as the task was done ("has nothing further", spec 22), and
+  the hand-over edge waited on a reply that ended in a question (spec 29). (The
+  opening-hours failure of spec 24 had a different cause: the company facts
+  lived only in the FAQ step's prompt, so the intent step could not answer
+  them.) After the last assistant change the judging chose wrong in 3 of 60
+  live runs — 2 early goodbyes and 1 hand-over a turn late (rounds 15/15,
+  15/15, 14/15, 13/15). On calls the same edges are offered to the model as
+  transition tools inside the reply turn.
 - **KV reads measure 644 ms to about 1.2 s here** and KV has no transactions —
   that is why the flags are cached 60 s and served stale up to 10 min, and why
   a 700 ms budget once lost the race (see
