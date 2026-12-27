@@ -234,8 +234,9 @@ conversation is on the care assistant, which creates exactly one ticket.
 Scenarios 3, 8 and 9 are the three phone demo parts, covered if the call cannot be
 made, and 6, 10 and 13 are the hand-over parts. The trace page and the ticket's
 case file can be shown from any recent conversation: take the newest conversation
-id and ticket id from the hotline logs. The status page, metrics and drill parts
-need nothing from the phone and still run as written.
+id from the hotline logs as above, and the ticket id the care desk read out. The
+status page, metrics and drill parts need nothing from the phone and still run as
+written.
 
 ## A 7-10 minute walkthrough outline
 
