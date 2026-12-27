@@ -1,9 +1,8 @@
 # Demo script
 
 Everything spoken here should work as written on the chat-tested paths; the phone
-itself is `TO BE ADDED`, so the dialled phone path is not yet tested end to end
-(five browser voice calls, the last two played from recorded speech, have passed
-end to end through Telnyx's `phone_call` channel — see the README's known limits),
+number is pending with Telnyx, so the dialled phone path is not yet tested end to end
+(browser voice calls, the last two of them the hand-over retest, have passed end to end through Telnyx's `phone_call` channel — see the README's known limits),
 so if the call does not connect, switch to the fallback at the end. Do not fake any
 part of the live drill — the recorded incident is kept on the status page exactly
 for this. All times are cumulative from the start. The whole demo is 8-10 minutes.
@@ -25,7 +24,7 @@ demo parcel.)
 
 ### 0:30-2:30 — Happy path call, with its trace page open
 
-Dial the hotline (`TO BE ADDED`). As soon as the call connects, take the newest
+Dial the hotline (number pending; until then, start a browser call). As soon as the call connects, take the newest
 conversation id from the hotline logs and open the trace page for it:
 
 ```bash
@@ -333,7 +332,7 @@ For a technical audience, with the README as the backdrop:
    tool path is fail-closed — if nothing trustworthy can be read, the tool
    refuses, never silently enabling a switched-off feature. The watchdog's `deep`
    check catches the outage within about a minute.
-10. **What is unproven?** The dialled phone end to end: number `TO BE ADDED`, and
+10. **What is unproven?** The dialled phone end to end: the number is pending, and
     the account is a Trial account, which restricts inbound callers. Five browser
     voice calls have passed end to end through Telnyx's `phone_call` channel — the
     last two, played from recorded speech, booked only after the windows were read

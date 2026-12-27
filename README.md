@@ -42,7 +42,7 @@ Live right now (checked for this README):
 | Hotline backend | `https://parcel-hotline-a8fbb8bc-9.telnyxcompute.com` — [`/health/deep`](https://parcel-hotline-a8fbb8bc-9.telnyxcompute.com/health/deep), [`/metrics.json`](https://parcel-hotline-a8fbb8bc-9.telnyxcompute.com/metrics.json) |
 | Watchdog status page | `https://parcel-watchdog-eebcedfb-3.telnyxcompute.com` — [`/status.json`](https://parcel-watchdog-eebcedfb-3.telnyxcompute.com/status.json) |
 | Call trace (read-only reference) | `https://parcel-trace-0889694a-f.telnyxcompute.com` — `/trace/<conversation id>` renders one call's spans |
-| Phone number | `TO BE ADDED` |
+| Phone number | Pending with Telnyx: this account may only order Singapore numbers, which need company registration papers. Nine browser voice calls stand in for it, see [known limits](#known-limits) |
 
 ```bash
 curl -sS https://parcel-hotline-a8fbb8bc-9.telnyxcompute.com/health/deep
@@ -63,18 +63,17 @@ The assistant is deployed as `merlion-parcel-hotline` (chat and voice). The seed
 | MP1005 | 640771 | delivered — cannot be rescheduled |
 | MP1006 | 320110 | in transit, central |
 
-Five browser voice calls (27 December 2026) have passed end to end against
-the live assistant. The first three each connected, used the right tools and
+Nine browser voice calls were made on 27 December 2026: the five described here, two that exposed the
+hand-over bug and two that confirmed its fix (see the [debugging story](docs/debugging-story.md)). The first three each connected, used the right tools and
 hung up; two more after the spec-23 fixes, played from recorded speech, took
 the very words that had caused the early booking to the right outcome — the
 windows were read out, one was held, and a booking came only after a further
 yes, with `flow_transitions` showing `n_intent -> n_service` by the new
 expression edge in both calls and `n_service -> n_reschedule` in the second.
 A web visitor is no longer linked to a caller profile, and the assistant
-began answering 1.0 to 4.1 s after the caller stopped. There is still no
-phone number (`TO BE ADDED`), so the telephone dial path itself is untested
+began answering 1.0 to 4.1 s after the caller stopped. There is still no phone number, so the telephone dial path itself is untested
 (see [known limits](#known-limits)). What has also been tested against the
-live assistant is chat: the scripted suite is 15 runs (13 scenarios;
+live assistant is chat: the scripted suite is 16 runs (14 scenarios;
 reschedule and isolation run twice, `assistant/chat-test.ts`), covering
 tracking, rescheduling run twice, a wrong postcode then a correct one,
 no-postcode probing, FAQ-only — where the reply to the hours question must
@@ -164,7 +163,7 @@ What `assistant/workflow.ts`, the webhook and the tools actually do on a call wi
 one parcel (five browser voice calls have passed end to end; the dialled phone
 path is not yet tested — each step is also tested separately, as noted):
 
-1. The caller dials the hotline number (`TO BE ADDED`) and is connected to the
+1. The caller dials the hotline number (pending) and is connected to the
    assistant. The `notice` speak node plays first: a welcome, the recording notice,
    and that this is a demonstration service with made-up parcels.
 2. Telnyx calls the dynamic-variables webhook: a `POST /webhook/variables` signed
@@ -448,7 +447,7 @@ to this scheme — files, dates and order unchanged.
 
 - **The parcels are fictional.** Six hardcoded seeds (`backend/src/seed.ts`); the
   service says so in its opening notice.
-- **The telephone dial path is not yet tested.** There is no number yet (`TO BE ADDED`):
+- **The telephone dial path is not yet tested.** There is no number yet:
   Telnyx limits Trial and Paid accounts to local numbers of the account's own country, and a
   Singapore number needs company registration papers. A Trial account also accepts calls
   only from its own verified number. Five browser voice calls (27 December 2026) did
