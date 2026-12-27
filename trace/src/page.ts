@@ -74,6 +74,10 @@ export function renderTracePage(trace: Trace): string {
           `${escapeHtml(dep.outcome)} &mdash; ${dep.ms} ms</li>`,
       )
       .join("\n");
+    const droppedDeps =
+      span.deps_dropped !== undefined && span.deps_dropped > 0
+        ? `      <li>${span.deps_dropped} more dependencies dropped</li>\n`
+        : "";
     const outcomeLabel = failed
       ? `FAIL: ${escapeHtml(span.outcome)}`
       : escapeHtml(span.outcome);
@@ -88,8 +92,8 @@ export function renderTracePage(trace: Trace): string {
       (span.reason !== null
         ? `    <p class="reason">reason: ${escapeHtml(span.reason)}</p>\n`
         : "") +
-      (deps !== ""
-        ? `    <ul class="deps">\n${deps}\n    </ul>\n`
+      (deps !== "" || droppedDeps !== ""
+        ? `    <ul class="deps">\n${deps}${droppedDeps}    </ul>\n`
         : "") +
       `  </li>`
     );

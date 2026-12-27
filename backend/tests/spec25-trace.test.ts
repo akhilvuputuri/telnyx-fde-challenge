@@ -98,7 +98,7 @@ test("recordSpan keeps only whitelisted fields, so no personal data can be store
   assert.deepEqual(stored.deps, [{ dep: "x", ms: 1, outcome: "ok" }]);
 });
 
-test("recordSpan clamps overlong fields and drops junk deps", () => {
+test("recordSpan clamps overlong fields and keeps up to 40 deps, counting the rest", () => {
   const stored = toSpan({
     ...span(),
     name: "x".repeat(500),
@@ -109,7 +109,24 @@ test("recordSpan clamps overlong fields and drops junk deps", () => {
   assert.equal(stored.name.length, 64);
   assert.equal(stored.request_id.length, 64);
   assert.equal(stored.reason?.length, 64);
-  assert.equal(stored.deps.length, 8);
+  assert.equal(stored.deps.length, 20);
+  assert.equal(stored.deps_dropped ?? 0, 0);
+});
+
+test("a span with more than 40 deps keeps 40 and records deps_dropped", async () => {
+  const deps = makeFakeDeps({ now: () => NOW });
+  const conversationId = testUuid("conv-s25-dep-cap");
+  const many = Array.from({ length: 45 }, (_, i) => ({
+    dep: `DeliverySlot.placesLeft[${i}]`,
+    ms: i,
+    outcome: "ok",
+  }));
+  await deps.session(conversationId).recordSpan(span({ deps: many }));
+  const stored = deps.traceSpans(conversationId)![0]!;
+  assert.equal(stored.deps.length, 40);
+  assert.equal(stored.deps[0]!.dep, "DeliverySlot.placesLeft[0]");
+  assert.equal(stored.deps[39]!.dep, "DeliverySlot.placesLeft[39]");
+  assert.equal(stored.deps_dropped, 5);
 });
 
 test("recordSpan throws on an unknown outcome kind", async () => {

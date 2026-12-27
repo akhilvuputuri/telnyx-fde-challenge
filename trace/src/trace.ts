@@ -27,6 +27,8 @@ export interface TraceSpan {
   reason: string | null;
   duration_ms: number;
   deps: SpanDep[];
+  /** Set by the recording actor when it truncated deps beyond its cap. */
+  deps_dropped?: number;
 }
 
 export interface Trace {

@@ -53,7 +53,7 @@ export const TRACE_KEY = "trace";
 export const TRACE_MAX_SPANS = 200;
 const TRACE_TEXT_MAX = 64;
 const TRACE_ID_MAX = 64;
-const TRACE_DEP_MAX = 8;
+export const TRACE_DEP_MAX = 40;
 
 export type TraceHop = "webhook" | "mcp" | "storage";
 const TRACE_HOPS: readonly TraceHop[] = ["webhook", "mcp", "storage"];
@@ -76,6 +76,8 @@ export interface TraceSpan {
   reason: string | null; // the code (e.g. not_verified); null when ok
   duration_ms: number;
   deps: SpanDep[];
+  /** Set by the actor when it had to truncate deps beyond TRACE_DEP_MAX. */
+  deps_dropped?: number;
 }
 
 export function emptySpans(): TraceSpan[] {
@@ -139,6 +141,7 @@ export function toSpan(raw: unknown): TraceSpan {
     reason: typeof reason === "string" ? reason.slice(0, TRACE_TEXT_MAX) : null,
     duration_ms: clampInt(rec["duration_ms"], 0),
     deps,
+    deps_dropped: Math.max(0, depsRaw.length - TRACE_DEP_MAX),
   };
 }
 

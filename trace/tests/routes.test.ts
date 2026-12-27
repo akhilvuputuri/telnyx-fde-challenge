@@ -181,6 +181,26 @@ test("HTML: everything is escaped, so a hostile span renders inert", async () =>
   }
 });
 
+test("a span that dropped dependencies says so", async () => {
+  const capture = captureLogs();
+  const binding = makeStubBinding();
+  binding.setTrace(TRACE_ID_A, [
+    span({
+      outcome: "ok",
+      reason: null,
+      deps: [{ dep: "kv.flags", ms: 1, outcome: "ok" }],
+      deps_dropped: 5,
+    }),
+  ]);
+  try {
+    const res = await handler.fetch(req(`/trace/${TRACE_ID_A}`), binding.env());
+    const html = await res.text();
+    assert.match(html, /5 more dependencies dropped/);
+  } finally {
+    capture.restore();
+  }
+});
+
 test("edges: wrong method, unknown path, index page, health endpoints", async () => {
   const capture = captureLogs();
   const binding = makeStubBinding();
