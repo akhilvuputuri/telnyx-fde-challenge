@@ -566,6 +566,20 @@ export function assertOneTicketOnCare(c: Conversation): ScenarioOutcome {
   return { ok: true, detail: null };
 }
 
+// The goodbye ending check shared by the goodbye scenarios (spec 38:
+// scenario 16 reuses scenario 11's check rather than a second copy): the
+// goodbye speak text must appear at all. The run-level early-goodbye rule
+// already fails any goodbye over an unanswered question.
+export function endedWithGoodbye(c: Conversation): ScenarioOutcome {
+  const saidGoodbye = c.transcript.some(
+    (e) => e.role === "assistant" && e.text.includes(GOODBYE_TEXT),
+  );
+  if (!saidGoodbye) {
+    return { ok: false, detail: "the goodbye speak text never appeared" };
+  }
+  return { ok: true, detail: null };
+}
+
 // The assistant's non-empty text replies on one 0-based turn: everything the
 // assistant said between that turn's user message and the next one. On chat
 // the LLM edges are judged after the reply, so these replies belong to the
@@ -999,13 +1013,7 @@ export const scenarios: Scenario[] = [
         const which = missing.map((i) => i + 1).join(", ");
         return { ok: false, detail: `turn(s) ${which} did not give the opening hours` };
       }
-      const saidGoodbye = c.transcript.some(
-        (e) => e.role === "assistant" && e.text.includes(GOODBYE_TEXT),
-      );
-      if (!saidGoodbye) {
-        return { ok: false, detail: "the goodbye speak text never appeared" };
-      }
-      return { ok: true, detail: null };
+      return endedWithGoodbye(c);
     },
   ),
   // Spec 23, scenario 12 (yes-in-advance): the caller verifies and then asks
@@ -1099,6 +1107,30 @@ export const scenarios: Scenario[] = [
         }
       }
       return { ok: true, detail: null };
+    },
+  ),
+  // Spec 38, scenario 16 (wrong postcode, then goodbye): the caller asks
+  // about MP1006 with a wrong postcode, hears the refusal, then declines.
+  // The goodbye exits from the verification steps must carry the call to
+  // n_goodbye and n_hangup. The ending check is scenario 11's, reused.
+  scenario(
+    16,
+    "wrong-postcode-goodbye",
+    [
+      "Hi, please check my parcel M P one zero zero six for me. The postcode is one one one one one one.",
+      "Never mind, that's all. Goodbye.",
+    ],
+    (c) => {
+      if (!resultsOf(c, "verify_caller").some((r) => r["verified"] === "no")) {
+        return { ok: false, detail: "verify_caller never returned verified no" };
+      }
+      for (const r of c.results) {
+        if (r.parsed === null || !PARCEL_TOOLS.includes(r.name as (typeof PARCEL_TOOLS)[number])) continue;
+        if (r.parsed["ok"] === true && normId(r.parsed["tracking_number"]) === "MP1006") {
+          return { ok: false, detail: `${r.name} returned ok data for MP1006` };
+        }
+      }
+      return endedWithGoodbye(c);
     },
   ),
 ];
