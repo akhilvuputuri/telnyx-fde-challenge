@@ -450,5 +450,19 @@ per-parcel postcode rule in the base instructions, and one sentence in the
 reschedule step: a different parcel needs its own tracking number and
 postcode. Scenario 15 replays the pivot on chat.
 
-The live chat round and the voice retest of this fix are still to be run by
-the reviewer; their result is to be recorded here.
+The retest ran on 27 December 2026 with specs 36 and 37 live. Two live chat
+rounds came to 17 of 17, then 16 of 17: scenario 15 passed in both, and the
+one failure was scenario 14 — an early goodbye over an unanswered question,
+the known LLM-edge judging limit, not this change. One browser voice call
+then replayed the failing call from recorded speech (conversation
+`4233776f-7f85-4123-87c5-d30f1bc8566c`): `flow_transitions` showed
+`n_reschedule -> n_verify_other` by `e_reschedule_verify_other`; the
+assistant asked "Could you give me the six-digit delivery postcode for
+MP1003?"; `verify_caller` was called once for MP1003, with 820145, and
+returned `verified: "yes"`; and the call ended by itself through
+`n_goodbye -> n_hangup`. One call is a check, not a rate.
+
+Reading the graph for the same kind of gap then found one more missing
+route: the two verification steps had no edge to `n_goodbye`, so a caller
+who declined after a failed verification could not end the call (spec 38).
+`validate.ts` now refuses a prompt node without its exits.

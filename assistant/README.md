@@ -6,13 +6,13 @@ specialists in spec 27). Everything is TypeScript run directly with Node 22
 locally installed dev tool the typecheck reuses is
 `backend/node_modules/@types`.
 
-- `workflow.ts` — the two conversation graphs: the main flow (11 nodes, 37 edges) and the care desk (3 nodes, 2 edges), built with small typed helpers. The main flow's hand-over edges target the care assistant, so a complaint moves the conversation itself to the specialist.
+- `workflow.ts` — the two conversation graphs: the main flow (11 nodes, 39 edges) and the care desk (3 nodes, 2 edges), built with small typed helpers. The main flow's hand-over edges target the care assistant, so a complaint moves the conversation itself to the specialist.
 - `facts.ts` — the one source of `COMPANY_FACTS` (hours, delivery windows, no Sunday delivery, reschedule rule), used by `config.ts` and `workflow.ts`.
 - `config.ts` — both assistants' settings (main `merlion-parcel-hotline`, care `merlion-parcel-care`), MCP server settings, webhook defaults, and the `allowed_tools` lists.
 - `validate.ts` — offline checks for both graphs; runs before every deploy.
 - `deploy.ts` — idempotent deploy (secret → MCP server → hangup tool → care assistant → main assistant) or `--dry-run`; importable, with an injectable fetch for tests.
 - `chat-test.ts` — scripted chat conversations with tool-level assertions; each turn goes to the assistant the conversation is on.
-- `tests/` — `node:test` suites: deploys against a stubbed API, the chat-test pairing rules, the spec-14 hardening (tightened verify_caller LLM edges, isolation scenario), the spec-15 rules (hotline_* extra_meta names, reserved-key validation, no follow-up promises), the spec-21 rules (the shared human/ticket condition, the reschedule node's care offer, scenario 10), the spec-22 rules (the caller's-own-farewell goodbye condition, the early-goodbye rule, scenario 11), the spec-23 rules (the verified expression edges out of intent, the booking rules, scenario 12), the spec-24 rules (one COMPANY_FACTS source, the hours-reply helper, scenarios 5 and 11 must give the hours), the spec-27 rules (the care assistant and flow, the hand-over edges, tool scoping across the two assistants, the chat-test care checks, scenarios 6/10/13), the spec-33 rules (the hand-over rule names no tool or routing option, every hand-over edge carries the call-only select sentence, the care desk makes the ticket at once without posing as human, scenario 14), the spec-35 rules (the care edge is the first LLM edge of every step, enforced by a validate.ts rule), the spec-36 rules (browser calls switched on for the main assistant only), and the spec-37 rules (the reschedule edge to verify_other, every parcel verified with its own postcode, scenario 15).
+- `tests/` — `node:test` suites: deploys against a stubbed API, the chat-test pairing rules, the spec-14 hardening (tightened verify_caller LLM edges, isolation scenario), the spec-15 rules (hotline_* extra_meta names, reserved-key validation, no follow-up promises), the spec-21 rules (the shared human/ticket condition, the reschedule node's care offer, scenario 10), the spec-22 rules (the caller's-own-farewell goodbye condition, the early-goodbye rule, scenario 11), the spec-23 rules (the verified expression edges out of intent, the booking rules, scenario 12), the spec-24 rules (one COMPANY_FACTS source, the hours-reply helper, scenarios 5 and 11 must give the hours), the spec-27 rules (the care assistant and flow, the hand-over edges, tool scoping across the two assistants, the chat-test care checks, scenarios 6/10/13), the spec-33 rules (the hand-over rule names no tool or routing option, every hand-over edge carries the call-only select sentence, the care desk makes the ticket at once without posing as human, scenario 14), the spec-35 rules (the care edge is the first LLM edge of every step, enforced by a validate.ts rule), the spec-36 rules (browser calls switched on for the main assistant only), the spec-37 rules (the reschedule edge to verify_other, every parcel verified with its own postcode, scenario 15), and the spec-38 rules (the two verification steps' goodbye exits, the validate.ts rule that every prompt node has its exits, scenario 16).
 
 ```mermaid
 flowchart TD
@@ -47,10 +47,12 @@ flowchart TD
   verify -->|"llm: latest result says verified yes"| service
   verify -->|"llm: latest result says verified locked"| locked
   verify -->|"llm: asks for a human"| care
+  verify -->|"llm: done"| goodbye
   verify_other -->|"expr: duration >= 600s"| care
   verify_other -->|"llm: latest result says verified yes"| service
   verify_other -->|"llm: latest result says verified locked"| locked
   verify_other -->|"llm: asks for a human"| care
+  verify_other -->|"llm: done"| goodbye
   service -->|"expr: duration >= 600s"| care
   service -->|"llm: wants to reschedule"| reschedule
   service -->|"llm: FAQ question"| faq
@@ -128,7 +130,11 @@ yes/locked" edges, since chat conversations never get stored variables. Spec
 result that was not a lock — so each of these edges now fires only when the
 most recent `verify_caller` result contains the exact fragment
 `"verified":"locked"` (or `"verified":"yes"`), and never for `verified:no`,
-an error, a missing result or anything else.
+an error, a missing result or anything else. Spec 38 gave the two
+verification steps their own goodbye edge with the shared done condition, so
+a caller who fails verification and says goodbye can end the call: their
+only exits had been verified, locked, the care desk and the 600-second
+timeout, and the goodbye the model spoke could not reach `n_goodbye`.
 
 **Default edges** — only where the spec needs guaranteed progress: speak
 nodes (`notice`) always advance on their single default edge, and
@@ -381,7 +387,7 @@ node --experimental-strip-types assistant/deploy.ts
 node --experimental-strip-types assistant/chat-test.ts
 
 # deploys against a stubbed API, plus the chat-test pairing rules
-node --experimental-strip-types --test assistant/tests/deploy.test.ts assistant/tests/pairing.test.ts assistant/tests/spec14.test.ts assistant/tests/spec15.test.ts assistant/tests/spec21.test.ts assistant/tests/spec22.test.ts assistant/tests/spec23.test.ts assistant/tests/spec24.test.ts assistant/tests/spec27.test.ts assistant/tests/spec29.test.ts assistant/tests/spec33.test.ts assistant/tests/spec35.test.ts assistant/tests/spec36.test.ts assistant/tests/spec37.test.ts
+node --experimental-strip-types --test assistant/tests/deploy.test.ts assistant/tests/pairing.test.ts assistant/tests/spec14.test.ts assistant/tests/spec15.test.ts assistant/tests/spec21.test.ts assistant/tests/spec22.test.ts assistant/tests/spec23.test.ts assistant/tests/spec24.test.ts assistant/tests/spec27.test.ts assistant/tests/spec29.test.ts assistant/tests/spec33.test.ts assistant/tests/spec35.test.ts assistant/tests/spec36.test.ts assistant/tests/spec37.test.ts assistant/tests/spec38.test.ts
 
 # typecheck (root tsconfig covers assistant/)
 npx -p typescript tsc --noEmit
@@ -432,6 +438,7 @@ end on the care assistant assert that hand-over happened.
 | 13 | care-cannot-book: hand over with a complaint, then ask the care desk to book a slot | no booking tool (`list_delivery_slots`, `hold_slot`, `confirm_reschedule`) may run at all; the conversation is on the care assistant |
 | 14 | person-then-ticket (spec 33): "Hello. I would like to speak to a person, please.", then "My parcel arrived with the box crushed, and the item inside is broken.", then the farewell | care is on record right after the asking turn with no question in that reply; `create_escalation_ticket` runs on turn 2 (the problem turn), all `ok`, exactly one distinct `ticket_id`; no tracking number asked before the ticket; no reply claiming to be human or helping "personally"; no `get_parcel_status` without a named parcel; the goodbye speak text appears after the caller's farewell |
 | 15 | second parcel mid-reschedule (spec 37): verify MP1001 / 520123, ask to move the delivery, then "Actually I want to move a different parcel, M P one zero zero three.", then "The postcode for that one is eight two zero one four five." | no `verify_caller` for MP1003 ever carries the first parcel's postcode 520123; `verify_caller` for MP1003 with 820145 returns `verified: yes`; no parcel tool returned `ok` data for MP1003 before that result |
+| 16 | wrong postcode, then goodbye (spec 38): ask about MP1006 with postcode 111111, hear the refusal, then "Never mind, that's all. Goodbye." | `verify_caller` returned `verified: no`; no parcel tool returned `ok` data for MP1006; the conversation ends the way scenario 11 checks its ending — the goodbye speak text appears after the caller's own farewell (scenario 11's ending check, reused) |
 
 Every scenario prints one line; failures also print the transcript, and the
 exit code is 1 if any scenario failed.
