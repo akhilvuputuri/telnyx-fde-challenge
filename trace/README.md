@@ -119,7 +119,7 @@ or disturb the conversation's verification state.
 
 ```bash
 npm install
-npm test         # node --test tests/*.test.ts (11 tests, <1 s)
+npm test         # node --test tests/*.test.ts (14 tests, <1 s)
 npm run typecheck
 ```
 
@@ -128,7 +128,9 @@ exactly like the real reference surface.
 
 ## Release status
 
-Registered with `telnyx-edge new-func --actor` (func_id
-`0889694a-fd4e-4f2f-a327-195943673538`, in `telnyx.toml`). **Not shipped**:
-per the project rules the reviewer releases it — `telnyx-edge ship` from
-this directory after the backend (the owner) has shipped its revision.
+Live at <https://parcel-trace-0889694a-f.telnyxcompute.com> (checked 27
+December 2026: `/health/liveness` answers 200, the index page renders, a
+non-UUID path answers 400 and an unknown conversation 404). Registered with
+`telnyx-edge new-func --actor` (func_id
+`0889694a-fd4e-4f2f-a327-195943673538`, in `telnyx.toml`); shipped after the
+backend (the owner) had shipped the actor class it reads.

@@ -232,13 +232,15 @@ could not be delivered). Repeating `create_escalation_ticket` returns the
 same ticket id, adds no second pending entry, and never rewrites a stored
 file.
 
-**The binding was unproven when written.** The Telnyx docs show
+**The binding inside an alarm.** The Telnyx docs show
 `[storage.cloudstorage.*]` bindings used from function code (`env.<BINDING>`
-in the fetch handler); the `CaseWriter` reaches the bucket from inside a
-Stateful Actor's `alarm()` through `this.env`. That path was unproven when
-this was written: the reviewer should exercise it live (deploy, then
-`create_escalation_ticket` and `GET /cases/<ticket_id>`). If the binding is
-not injected into the actor's env, the writer's alarm logs
+in the fetch handler); no doc shows a binding inside a Stateful Actor. It
+works: the `CaseWriter` reaches the bucket from inside its `alarm()` through
+`this.env`, and that path has been writing real case files since 27 December
+2026 (spec 31's four live puts — the timings are in
+[`docs/debugging-story.md`](../docs/debugging-story.md#the-upload-that-held-up-the-caller)).
+It remains undocumented platform behaviour: if the binding is ever not
+injected into the actor's env, the writer's alarm logs
 `case_file_retry`/`case_file_gave_up` and the ticket itself still stands.
 
 ## Layout
@@ -284,7 +286,7 @@ tests/*.test.ts        node:test suite; tests/fakes.ts hosts the REAL actor
 
 ```bash
 npm install          # once
-npm test             # node --test tests/*.test.ts (~198 tests, <5 s)
+npm test             # node --test tests/*.test.ts (200 tests, <5 s)
 npx tsc --noEmit     # strict typecheck (src + tests)
 ```
 
