@@ -64,6 +64,7 @@ export class Mutex {
 interface FakeStorageHost {
   map: Map<string, unknown>;
   alarmAt: number | null;
+  failNextSetAlarms: number;
 }
 
 class FakeStorage {
@@ -92,6 +93,10 @@ class FakeStorage {
   }
 
   async setAlarm(when: number): Promise<void> {
+    if (this.host.failNextSetAlarms > 0) {
+      this.host.failNextSetAlarms -= 1;
+      throw new Error("simulated alarm scheduling failure");
+    }
     this.host.alarmAt = when;
   }
 
@@ -150,6 +155,7 @@ export interface FakeDeps extends HotlineDeps {
   caseObject(key: string): string | null;
   caseFilePuts(): { key: string; body: string }[]; // each put, in order
   failCaseFilePuts(n: number): void; // make the next n puts reject
+  failSessionSetAlarms(conversationId: string, n: number): void; // make the session's next n setAlarm calls reject
 }
 
 interface SlotEntry {
@@ -228,7 +234,7 @@ export function makeFakeDeps(opts: FakeDepsOptions = {}): FakeDeps {
     const key = `${kind}:${name}`;
     let host = hosts.get(key);
     if (host === undefined) {
-      host = { map: new Map(), alarmAt: null };
+      host = { map: new Map(), alarmAt: null, failNextSetAlarms: 0 };
       hosts.set(key, host);
     }
     return host;
@@ -460,6 +466,10 @@ export function makeFakeDeps(opts: FakeDepsOptions = {}): FakeDeps {
 
     failCaseFilePuts: (n: number): void => {
       caseBucket.failNextPuts = n;
+    },
+
+    failSessionSetAlarms: (conversationId: string, n: number): void => {
+      hostFor("session", conversationId).failNextSetAlarms = n;
     },
   };
 }

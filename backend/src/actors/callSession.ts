@@ -202,6 +202,17 @@ export class CallSession extends StatefulActor {
     const state = await this.load(now);
     if (state.ticket_id !== null) {
       // No second ticket, and the stored file (if any) is never rewritten.
+      // A failed setAlarm would otherwise strand the entry: the ticket is
+      // stored, nothing retries, and this call returns early — so when the
+      // case file is still pending and no alarm is armed, arm it again.
+      if (state.pending_case_file !== null) {
+        try {
+          const armed = await this.ctx.storage.getAlarm();
+          if (armed === null) await this.armCaseFileAlarm(state.ticket_id, now);
+        } catch {
+          // getAlarm itself failing: the next call can try again
+        }
+      }
       return { ticket_id: state.ticket_id, created: false };
     }
     const ticketId = newTicketId();
@@ -220,6 +231,13 @@ export class CallSession extends StatefulActor {
       ticket_id: ticketId,
       pending_case_file: pending,
     });
+    await this.armCaseFileAlarm(ticketId, now);
+    return { ticket_id: ticketId, created: true };
+  }
+
+  // Schedule the outbox alarm for now; a failure is logged and never fails
+  // the ticket (a later call re-arms a stranded entry).
+  private async armCaseFileAlarm(ticketId: string, now: number): Promise<void> {
     try {
       await this.ctx.storage.setAlarm(now);
     } catch (err) {
@@ -232,7 +250,6 @@ export class CallSession extends StatefulActor {
         error: errorMessage(err),
       });
     }
-    return { ticket_id: ticketId, created: true };
   }
 
   // The outbox: write the pending case file to the bucket, clear the entry

@@ -408,3 +408,58 @@ test("spec 30: a failed case-file write spans the fixed code storage_error, mess
   assert.match(String(retryLogs[0]!.error), /merlion-parcel-casefiles-a8fbb8bc/);
   capture.restore();
 });
+
+// ---- spec 30, item 3: a failed setAlarm must not strand the case file ----
+
+test("spec 30: a repeated call re-arms the alarm when the case file is still pending and none is armed", async () => {
+  const capture = captureLogs();
+  const deps = makeFakeDeps();
+  const conversationId = testUuid("conv-s30-strand");
+  deps.failSessionSetAlarms(conversationId, 1);
+  const ticketId = await createTicket(deps, conversationId);
+
+  // The ticket is stored, but the alarm could not be scheduled: stranded.
+  assert.equal(deps.sessionAlarmAt(conversationId), null);
+  assert.equal(deps.caseFilePuts().length, 0);
+  assert.equal(capture.lines.filter((l) => l.event === "case_file_alarm_failed").length, 1);
+
+  // A repeated call re-arms the alarm for now (same ticket, no rewrite).
+  const repeat = await callTool(toolCtx(deps, { conversationId }), "create_escalation_ticket", {
+    reason: "still delayed",
+    summary: "Caller asked again",
+  });
+  assert.equal(repeat.ok, true);
+  assert.equal(repeat.created, false);
+  assert.equal(repeat.ticket_id, ticketId);
+  assert.ok(deps.sessionAlarmAt(conversationId) !== null);
+  // The queued entry is still the first call's.
+  assert.equal(
+    deps.sessionState(conversationId)!.pending_case_file!.reason,
+    "parcel delayed twice",
+  );
+
+  // And the alarm delivers the file.
+  await deps.deliverSessionAlarm(conversationId);
+  assert.equal(deps.caseFilePuts().length, 1);
+  assert.equal(deps.sessionState(conversationId)!.pending_case_file, null);
+  assert.equal(deps.sessionState(conversationId)!.ticket_id, ticketId);
+  capture.restore();
+});
+
+test("spec 30: a repeated call does not disturb an armed retry alarm", async () => {
+  const deps = makeFakeDeps();
+  const conversationId = testUuid("conv-s30-rearm");
+  await createTicket(deps, conversationId);
+  deps.caseBucket.failNextPuts = 1;
+  await deps.deliverSessionAlarm(conversationId); // failed -> retry armed
+  const retryAt = deps.sessionAlarmAt(conversationId);
+  assert.ok(retryAt !== null);
+
+  await callTool(toolCtx(deps, { conversationId }), "create_escalation_ticket", {
+    reason: "again",
+    summary: "again",
+  });
+  // The retry alarm stands (not reset to now).
+  assert.equal(deps.sessionAlarmAt(conversationId), retryAt);
+  assert.equal(deps.caseFilePuts().length, 0);
+});
