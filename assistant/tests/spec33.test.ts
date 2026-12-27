@@ -6,7 +6,8 @@
 // then 13/16): the shared instruction named a tool chat does not have, so
 // the model called a tool named "None" or invented slot ids. The shared rule
 // now names no tool or routing option and ends with "and nothing else"; the
-// call-only half lives in the hand-over edges' prompt, which only calls see.
+// call-only half lives in the hand-over edges' prompt, which on chat only the
+// separate judging call reads — the assistant does not.
 
 import test from "node:test";
 import assert from "node:assert/strict";
