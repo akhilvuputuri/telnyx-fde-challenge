@@ -4,7 +4,7 @@
 `opencode export`, one file per session, named after its spec in `specs/`. Follow-up specs 13, 15 and 18 continued the
 sessions of 12, 14 and 17; specs 28, 29 and 30 continued those of 25, 27 and 26, and spec 35 that of 34. Secrets, the author's name and IP addresses, and local paths were removed; nothing else was edited.
 
-Assistant messages by model, as recorded: GLM-5.3 961, GLM-5.3-Flash 1,635, GLM-5.2 75, all through the `telnyx` provider.
+Assistant messages by model, as recorded: GLM-5.3 961, GLM-5.3-Flash 1,667, GLM-5.2 75, all through the `telnyx` provider.
 
 ## What it cost
 
