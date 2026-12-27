@@ -55,17 +55,23 @@ One span per hop, as stored by the owner's `CallSession.recordSpan`:
   "hop": "mcp",
   "name": "get_parcel_status",
   "request_id": "5f4c…",
-  "outcome": "ok",
-  "reason": null,
+  "outcome": "refused",
+  "reason": "not_verified",
   "duration_ms": 12,
-  "deps": [{ "dep": "Parcel.getView", "ms": 5, "outcome": "ok" }]
+  "deps": [{ "dep": "Parcel.getView", "ms": 5, "outcome": "ok" }],
+  "deps_dropped": 0
 }
 ```
 
-`hop` is `webhook` (the dynamic-variables webhook), `mcp` (one tools/call)
-or `storage` (a storage hop, written from spec 26). `trace_id` is the
-conversation id everywhere; the actor is named by the conversation id, so
-opening one call's trace means opening one actor.
+`outcome` is always the kind — `ok`, `refused` (a business answer, shown
+neutral with its code), or `error`/`degraded` (marked FAIL) — and `reason`
+carries the code (e.g. `not_verified`, `flags_timeout`); it is null for ok
+results. `hop` is `webhook` (the dynamic-variables webhook), `mcp` (one
+tools/call) or `storage` (a storage hop, written from spec 26).
+`deps_dropped` is set by the actor when it had to truncate the deps list
+beyond 40. `trace_id` is the conversation id everywhere; the actor is
+named by the conversation id, so opening one call's trace means opening
+one actor.
 
 **No personal data, by construction.** The owner rebuilds every span from a
 fixed whitelist of fields before it is stored: only `at`, `hop`, `name`,
@@ -76,11 +82,12 @@ tool with the seed data and asserts none of it appears in the spans.
 
 Recording is best-effort on the write side too: the tools path waits at
 most 250 ms for the write, then drops it and logs `trace_dropped`; the
-webhook starts its write in parallel with its lookups (which also warms the
-actor, whose cold start used to land inside the first verify of a live
-call) and never waits for it past the moment its own answer is ready. A
-dropped span never changes or fails a response, and never counts as
-degraded.
+webhook sends one read-only `trace()` RPC to the shared actor as its
+lookups begin — in parallel with them — which is what warms the actor
+(whose cold start used to land inside the first verify of a live call),
+and writes its span with one `recordSpan` RPC the moment its answer is
+built; neither call is waited for past that point. A dropped span never
+changes or fails a response, and never counts as degraded.
 
 ## Why sharing beats the alternatives
 

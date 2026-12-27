@@ -128,12 +128,15 @@ duration_ms, deps: [{dep, ms, outcome}]}`:
   `kv.flags`, …). Recording never changes or fails the result and adds at
   most 250 ms — past that the write is dropped and logged as
   `trace_dropped`.
-- **the webhook** starts one span write for the conversation in parallel
-  with its flags and profile lookups — which also warms the `CallSession`
-  actor, whose cold start (measured 728 ms) otherwise lands inside the
-  first verify of a live call. The write is settled with the complete span
-  the moment the answer is built, and the webhook never waits for it past
-  that point, so it is never counted as degraded.
+- **the webhook** sends one read-only `trace()` RPC to the shared actor the
+  moment its flags and profile lookups begin — in parallel with them — and
+  that is what warms the `CallSession` actor, whose cold start (measured
+  728 ms) used to land inside the first verify of a live call; when the
+  answer is built it sends one `recordSpan` RPC with the complete span.
+  Neither call is waited for past the moment the webhook's own answer is
+  ready, so neither can delay or degrade the response; failures are logged
+  (`trace_warm_failed`, `trace_dropped`). The live timing of the warmed
+  first verify is a measurement for the reviewer's release run.
 - **trace_id is the conversation id everywhere** (the actor is named by it),
   and the spans carry no personal data by construction: the actor rebuilds
   every span from a fixed whitelist of fields, so a name, postcode, phone
