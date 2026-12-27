@@ -145,7 +145,7 @@ tests/*.test.ts        node:test suite; tests/fakes.ts hosts the REAL actor
 
 ```bash
 npm install          # once
-npm test             # node --test tests/*.test.ts (~114 tests, <5 s)
+npm test             # node --test tests/*.test.ts (~121 tests, <5 s)
 npx tsc --noEmit     # strict typecheck (src + tests)
 ```
 

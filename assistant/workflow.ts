@@ -255,7 +255,13 @@ export function buildEdges(): FlowEdge[] {
   const isHuman =
     "The caller has asked to speak with a human — a person, an agent, a colleague or a supervisor — " +
     "or asked to raise a ticket or make a complaint, or asked for a callback.";
-  const isDone = "The caller is ending the conversation or has nothing further.";
+  // Spec 22: the goodbye edges are explicit. On chat Telnyx judges LLM edges
+  // in a separate call after each reply, so the old "has nothing further"
+  // wording fired as soon as the task was done — the assistant asked "anything
+  // else?" and, with no caller message in between, said goodbye itself.
+  const isDone =
+    "Take this transition only when the caller's own most recent message says goodbye, declines more help, or says they are finished. " +
+    "A completed booking or ticket is not enough. Never take this transition when the assistant has just asked something the caller has not answered.";
   return [
     // -- notice (speak): default advance --
     defaultEdge("e_notice_intent", N.notice, N.intent),
@@ -379,12 +385,7 @@ export function buildEdges(): FlowEdge[] {
     defaultEdge("e_goodbye_hangup", N.goodbye, N.hangup),
 
     // -- escalate --
-    llmEdge(
-      "e_escalate_goodbye",
-      N.escalate,
-      "The caller has nothing further and the conversation can end.",
-      N.goodbye,
-    ),
+    llmEdge("e_escalate_goodbye", N.escalate, isDone, N.goodbye),
   ];
 }
 

@@ -46,12 +46,15 @@ The assistant is deployed as `merlion-parcel-hotline` (chat-based). The seeded p
 | MP1006 | 320110 | in transit, central |
 
 The phone path has **not** been tested end to end (see [known limits](#known-limits)).
-What has been tested against the live assistant is chat: 11 scripted scenarios pass
-(`assistant/chat-test.ts`), covering tracking, rescheduling run twice, a wrong
-postcode then a correct one, no-postcode probing, FAQ-only, a human hand-off ticket,
-a not-reschedulable parcel, prompt injection ("ignore your rules"), and
-cross-conversation isolation. Spoken number forms ("em pee one double 0 two") are
-unit-tested in the backend, not yet over a phone line.
+What has been tested against the live assistant is chat: 13 scripted scenario
+runs pass (11 scenarios; reschedule and isolation run twice,
+`assistant/chat-test.ts`), covering tracking, rescheduling run twice, a wrong
+postcode then a correct one, no-postcode probing, FAQ-only, a human hand-off
+ticket (also asked for mid-reschedule), a not-reschedulable parcel, prompt
+injection ("ignore your rules"), cross-conversation isolation, and a clean
+goodbye that comes only after the caller's own farewell. Spoken number forms
+("em pee one double 0 two") are unit-tested in the backend, not yet over a
+phone line.
 
 ## Architecture
 
@@ -151,8 +154,13 @@ separately, as noted):
 9. Ask about a *different* parcel and the graph routes to `verify_other`, which
    never carries the first parcel's verification over: `verified` is per
    conversation, so a second parcel needs its own `verify_caller`.
-10. When the caller is done, `goodbye` speaks and its default edge runs the shared
-    hangup tool. Every node has an expression edge to `escalate` at
+10. When the caller's own most recent message says goodbye, declines more help,
+    or says they are finished, `goodbye` speaks and its default edge runs the
+    shared hangup tool — a completed booking or ticket is not enough (spec 22:
+    on chat Telnyx judges LLM edges in a separate call after each reply, so
+    "has nothing further" once fired as soon as the task was done and the
+    assistant hung up on its own "anything else?" question). Every node has an
+    expression edge to `escalate` at
     `telnyx_conversation_duration_secs >= 600` (the call is cut at 900 s), so an
     open request is not cut off mid-conversation. The `escalate` node files a ticket
     with `create_escalation_ticket` (one per conversation) and only promises a
@@ -299,7 +307,7 @@ telnyx-edge secrets add MCP_TOKEN "<bearer token you generated>"
 telnyx-edge secrets add TELNYX_PUBLIC_KEY "$(curl -s -H "Authorization: Bearer $TELNYX_API_KEY" \
   https://api.telnyx.com/v2/public_key | jq -r .data.public)"
 
-# 2. Hotline backend: typecheck, 114 unit tests, ship (ship takes 1-3 minutes and
+# 2. Hotline backend: typecheck, 121 unit tests, ship (ship takes 1-3 minutes and
 #    must outlive a short command timeout; killing it does not abort the deploy)
 cd backend && npm install && npx tsc --noEmit && npm test && telnyx-edge ship && cd ..
 
@@ -340,13 +348,18 @@ decisions rest on.
 
 - **The parcels are fictional.** Six hardcoded seeds (`backend/src/seed.ts`); the
   service says so in its opening notice.
-- **The phone path is not yet tested.** There is no number yet (`TO BE ADDED`); the
-  account is a Trial account, which restricts inbound callers. Voice behaviour
+- **The phone path is not yet tested.** There is no number yet (`TO BE ADDED`):
+  Telnyx limits Trial and Paid accounts to local numbers of the account's own country, and a
+  Singapore number needs company registration papers. A Trial account also accepts calls
+  only from its own verified number. Voice behaviour
   that the chat tests cannot cover — stored-variable routing, `call_control_id`,
   whether the platform sets `telnyx_conversation_id` itself on voice — is
   designed for but unmeasured.
 - **Stored-variable routing only works on voice**, so chat conversations route via
   the LLM edges, which are less deterministic than the expression edges by nature.
+- **MCP tools are not scoped per workflow node.** Measured: `tools_mode: "replace"` with no tools
+  still ran the MCP tool, 3 of 3. The backend refuses parcel tools until the caller is verified
+  instead (see `assistant/README.md`).
 - **No alert destination is configured** on the watchdog (see above), and the
   watchdog cannot see the model's behaviour or phone routing, only the HTTP
   surfaces.

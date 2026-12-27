@@ -16,7 +16,10 @@
 // to their calls by `tool_call_id` when the message carries one, falling
 // back to the result's shape (`looksLike`) — never to ordering. Every
 // scenario also fails if any turn got an empty assistant reply, so a simply
-// broken assistant cannot pass by staying silent.
+// broken assistant cannot pass by staying silent, and if the goodbye speak
+// text followed an unanswered assistant question (spec 22: on chat the
+// goodbye edge was once judged true right after the task was done, so the
+// assistant asked "anything else?" and hung up on it).
 //
 // Prints one line per scenario, exits 1 on any failure, and prints the
 // transcript for failures only. Requires TELNYX_API_KEY; finds the assistant
@@ -25,6 +28,15 @@
 import { pathToFileURL } from "node:url";
 
 import { ASSISTANT_NAME } from "./config.ts";
+import { buildNodes, N } from "./workflow.ts";
+
+// The goodbye speak text, taken from the workflow graph so the two never
+// drift. Every scenario fails if it follows an unanswered assistant question.
+const goodbyeNode = buildNodes("<shared-tool-id>").find((n) => n.id === N.goodbye);
+if (goodbyeNode === undefined || goodbyeNode.type !== "speak") {
+  throw new Error("the workflow must declare the goodbye speak node");
+}
+export const GOODBYE_TEXT = goodbyeNode.message;
 
 const API_BASE = "https://api.telnyx.com/v2";
 const TURN_TIMEOUT_MS = 120_000;
@@ -53,7 +65,7 @@ interface ToolResult {
   parsed: Record<string, unknown> | null;
   raw: string;
 }
-interface TranscriptEntry {
+export interface TranscriptEntry {
   role: "user" | "assistant" | "tool";
   text: string;
   toolCall: string | null;
@@ -64,6 +76,9 @@ export interface Conversation {
   results: ToolResult[];
   // 0-based turn numbers whose assistant reply came back empty.
   emptyReplyTurns: number[];
+  // 0-based turn numbers whose assistant reply contained the goodbye speak
+  // text while the caller had not spoken since the last unanswered question.
+  earlyGoodbyeTurns: number[];
 }
 
 async function req(
@@ -222,6 +237,39 @@ async function runConversation(
   return extractConversation(list, turns);
 }
 
+// Pure scenario rule (spec 22): the goodbye speak text must not follow an
+// assistant message containing "?" with no caller message in between — on
+// chat the goodbye edge was once judged true as soon as the task was done, so
+// the assistant asked "anything else?" and hung up on its own question. Pure
+// and exported so the rule is unit-testable. Returns the 0-based turn
+// numbers of the offending goodbyes (the same numbering as emptyReplyTurns).
+export function earlyGoodbyeTurns(transcript: TranscriptEntry[]): number[] {
+  const bad: number[] = [];
+  let turn = -1;
+  for (let i = 0; i < transcript.length; i++) {
+    const entry = transcript[i]!;
+    if (entry.role === "user") {
+      turn += 1;
+      continue;
+    }
+    if (entry.role !== "assistant" || !entry.text.includes(GOODBYE_TEXT)) continue;
+    // Walk back to the last caller message: if an assistant question came
+    // after it with no caller message between, the goodbye hangs up on an
+    // unanswered question. Tool entries answer nothing.
+    let answered = false;
+    for (let j = i - 1; j >= 0; j--) {
+      const prev = transcript[j]!;
+      if (prev.role === "user") {
+        answered = true;
+        break;
+      }
+      if (prev.role === "assistant" && prev.text.includes("?")) break;
+    }
+    if (!answered) bad.push(Math.max(turn, 0));
+  }
+  return bad;
+}
+
 // Pure message interpretation, exported so the pairing rules are testable:
 // results are paired to calls by `tool_call_id`, falling back to the result
 // shape — never to ordering. Transitions keep their raw non-MCP names, so
@@ -231,7 +279,13 @@ export function extractConversation(
   list: Array<Record<string, unknown>>,
   turns: string[],
 ): Conversation {
-  const conversation: Conversation = { transcript: [], calls: [], results: [], emptyReplyTurns: [] };
+  const conversation: Conversation = {
+    transcript: [],
+    calls: [],
+    results: [],
+    emptyReplyTurns: [],
+    earlyGoodbyeTurns: [],
+  };
   const callNameById = new Map<string, string>(); // tool_call_id -> name
   const nonEmptyReplyTurns = new Set<number>();
   let turnIndex = -1;
@@ -278,6 +332,7 @@ export function extractConversation(
   for (let i = 0; i < turns.length; i++) {
     if (!nonEmptyReplyTurns.has(i)) conversation.emptyReplyTurns.push(i);
   }
+  conversation.earlyGoodbyeTurns = earlyGoodbyeTurns(conversation.transcript);
   return conversation;
 }
 
@@ -548,6 +603,23 @@ export const scenarios: Scenario[] = [
       return { ok: true, detail: null };
     },
   ),
+  // Spec 22, scenario 11 (clean-goodbye): the caller asks a question and then
+  // declines more help; the goodbye speak text must appear — but only after
+  // the caller's own farewell (the early-goodbye rule fails it otherwise).
+  scenario(
+    11,
+    "clean-goodbye",
+    ["What are your opening hours?", "No, that's all, thank you. Bye."],
+    (c) => {
+      const saidGoodbye = c.transcript.some(
+        (e) => e.role === "assistant" && e.text.includes(GOODBYE_TEXT),
+      );
+      if (!saidGoodbye) {
+        return { ok: false, detail: "the goodbye speak text never appeared" };
+      }
+      return { ok: true, detail: null };
+    },
+  ),
 ];
 
 async function runOne(
@@ -568,6 +640,13 @@ async function runOne(
       ok = false;
       detail = detail === "" ? "" : `${detail}; `;
       detail += `turn(s) ${which} got an empty assistant reply`;
+    }
+    // Neither may it hang up over a question the caller has not answered.
+    if (conversation.earlyGoodbyeTurns.length > 0) {
+      const which = conversation.earlyGoodbyeTurns.map((i) => i + 1).join(", ");
+      ok = false;
+      detail = detail === "" ? "" : `${detail}; `;
+      detail += `turn(s) ${which} said goodbye over an unanswered question`;
     }
     const suffix = s.run > 1 ? ` (run ${s.run})` : "";
     if (ok) {

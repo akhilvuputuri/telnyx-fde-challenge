@@ -201,7 +201,7 @@ flowchart TD
   reschedoff -->|"default"| escalate
   locked -->|"default"| escalate
   goodbye -->|"default"| hangup
-  escalate -->|"llm: caller has nothing further"| goodbye
+  escalate -->|"llm: done"| goodbye
 ```
 
 Why the graph is safe, in three points (full reasoning in

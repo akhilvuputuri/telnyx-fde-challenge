@@ -179,3 +179,15 @@ test in the suite:
   running while nothing ever ticked again. The actor now treats itself as running
   only when `getAlarm()` returns a time no more than 60 s in the past; otherwise it
   re-arms and logs `rearmed_lost_alarm`.
+
+## The switch that did not stop the offer, and the early goodbye
+
+Both were found on 27 December 2026 by running live conversations, not by unit tests.
+
+- **Switch.** With `reschedule_enabled` false in KV, the assistant still read out delivery windows, 2 of 2 times. The
+  transcripts showed `list_delivery_slots` returning `ok`: only hold and confirm checked the flag. After the fix, 3 of 3
+  callers were told it was unavailable and got a ticket (specs/21).
+- **Goodbye.** In 2 of 12 runs the assistant asked "Is there anything else I can help with?" and said goodbye before
+  the caller could answer. On chat, Telnyx judges LLM edges in a separate call after each reply, and our condition
+  "has nothing further" was true as soon as the task was done. The condition now needs the caller's own words, and
+  every scenario fails if a goodbye follows an unanswered question. 26 of 26 runs passed afterwards (specs/22).
