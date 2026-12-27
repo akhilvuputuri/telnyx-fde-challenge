@@ -26,16 +26,23 @@ demo parcel.)
 ### 0:30-2:30 — Happy path call, with its trace page open
 
 Dial the hotline (`TO BE ADDED`). As soon as the call connects, take the newest
-conversation id from the hotline logs — the webhook and tool lines carry it as
-`trace_id` — and open the trace page for it:
+conversation id from the hotline logs and open the trace page for it:
 
 ```bash
-telnyx-edge logs parcel-hotline --json | grep -o '"trace_id":"[^"]*"' | tail -1
+telnyx-edge logs parcel-hotline --since 3h --last 250 \
+  | grep -oE '"(trace_id|conversation_id)":"[0-9a-f-]{36}"' | tail -1
 # then open https://parcel-trace-0889694a-f.telnyxcompute.com/trace/<that id>
 ```
 
-The page refreshes every 3 s and a span appears as each hop lands: the webhook,
-then each tool call, with its dependency timings.
+Run it within a couple of minutes of the call connecting: the newest 250 runtime
+lines cover only the last few minutes of watchdog probe traffic, so an older
+call's lines flush out. Do not add `--json`: with it, each log line is an
+escaped string inside a JSON field, and the grep finds nothing. If the command
+prints nothing, rerun it — or, before dialling, run `telnyx-edge logs
+parcel-hotline --tail` in a second terminal and take the id from the webhook
+line the moment the call connects. The page refreshes every 3 s and a span
+appears as each hop lands: the webhook, then each tool call, with its
+dependency timings.
 
 | You say | You should get |
 |---|---|
