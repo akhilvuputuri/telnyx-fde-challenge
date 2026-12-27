@@ -134,26 +134,23 @@ test("the stored marker keeps no caller text", async () => {
   }
 });
 
-test("a failed setAlarm at enqueue time strands the entry; a redelivered enqueue re-arms it", async () => {
-  const capture = captureLogs();
+test("a redelivered enqueue re-arms a stranded alarm: the failed arm is not acknowledged", async () => {
   const deps = makeFakeDeps();
   const conversationId = testUuid("conv-s31-writer-strand");
   const ticketId = "T-5e6f7081";
-  try {
-    deps.failWriterSetAlarms(ticketId, 1);
-    await enqueue(deps, entry(ticketId, conversationId, Date.now()));
+  const pending = entry(ticketId, conversationId, Date.now());
 
-    // The entry is stored, but no alarm is armed: nothing will deliver it.
-    assert.equal(deps.writerAlarmAt(ticketId), null);
-    assert.ok(deps.writerState(ticketId)!.pending !== null);
-    assert.equal(capture.lines.filter((l) => l.event === "case_file_alarm_failed").length, 1);
+  deps.failWriterSetAlarms(ticketId, 1);
+  await assert.rejects(enqueue(deps, pending), /simulated alarm scheduling failure/);
 
-    // The redelivered enqueue re-arms the alarm for now.
-    await enqueue(deps, entry(ticketId, conversationId, Date.now()));
-    assert.ok(deps.writerAlarmAt(ticketId) !== null);
-  } finally {
-    capture.restore();
-  }
+  // The entry is stored, but no alarm is armed: the writer must not have
+  // acknowledged the enqueue.
+  assert.equal(deps.writerAlarmAt(ticketId), null);
+  assert.ok(deps.writerState(ticketId)!.pending !== null);
+
+  // The redelivered enqueue re-arms the alarm for now.
+  await enqueue(deps, pending);
+  assert.ok(deps.writerAlarmAt(ticketId) !== null);
 });
 
 // ---- 2. the writer's alarm: put, span, retry, give up ----------------------
@@ -378,8 +375,7 @@ test("a crash after the writer stored the file, before the session cleared, give
 
 // ---- 6. a failed hand-off: retry with the same backoff ---------------------
 
-test("a failed enqueue keeps the session entry and retries with the same backoff", async () => {
-  const capture = captureLogs();
+test("a failed enqueue keeps the session entry and retries with the same backoff", async () => {  const capture = captureLogs();
   const deps = makeFakeDeps();
   const conversationId = testUuid("conv-s31-handoff-retry");
   const ticketId = await createTicket(deps, conversationId);
@@ -444,4 +440,32 @@ test("a hand-off that stays unacknowledged past 24 h logs it as given up", async
   } finally {
     capture.restore();
   }
+});
+
+test("a failed setAlarm in enqueue keeps the session outbox, which retries and then delivers", async () => {
+  const deps = makeFakeDeps();
+  const conversationId = testUuid("conv-s31-outbox-strand");
+  const ticketId = await createTicket(deps, conversationId);
+
+  // The writer took the entry but could not arm its alarm: the enqueue
+  // failed, so the session outbox keeps its entry and retries.
+  deps.failWriterSetAlarms(ticketId, 1);
+  await deps.deliverSessionAlarm(conversationId);
+  assert.ok(deps.writerState(ticketId)!.pending !== null);
+  assert.equal(deps.writerAlarmAt(ticketId), null);
+  const pending = deps.sessionState(conversationId)!.pending_case_file;
+  assert.ok(pending !== null);
+  assert.equal(pending!.ticket_id, ticketId);
+  assert.equal(pending!.attempts, 1);
+  const retryAt = deps.sessionAlarmAt(conversationId)!;
+  assert.ok(retryAt > Date.now() + 4_500 && retryAt! < Date.now() + 5_500);
+
+  // The redelivered hand-off arms the writer's alarm, clears the session,
+  // and the file is written once.
+  await deps.deliverSessionAlarm(conversationId);
+  assert.ok(deps.writerAlarmAt(ticketId) !== null);
+  assert.equal(deps.sessionState(conversationId)!.pending_case_file, null);
+  await deps.deliverWriterAlarm(ticketId);
+  assert.equal(deps.caseFilePuts().length, 1);
+  assert.equal(deps.sessionState(conversationId)!.ticket_id, ticketId);
 });

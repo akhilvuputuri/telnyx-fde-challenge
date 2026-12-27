@@ -183,16 +183,19 @@ only hide that. Since spec 31 the write path is two actors:
   conversation verified one, and the `parcel-trace` URL for the call) in
   the same storage write that stores the ticket id, then sets an alarm for
   now. Its alarm only hands the entry to `CaseWriter.enqueue` and clears it
-  when that is acknowledged; a failed hand-off keeps the entry and retries
-  with the same backoff as the put itself, and past 24 h logs
-  `case_file_handoff_gave_up` and stops. If the alarm could not be
-  scheduled at all (the ticket is stored, nothing retries), a repeated
+  when that is acknowledged — and the writer acknowledges only once it
+  holds the entry AND its own alarm is armed, so a failed `setAlarm` can
+  never strand the file: the error reaches the session, whose outbox keeps
+  the entry and retries with the same backoff as the put itself, and past
+  24 h logs `case_file_handoff_gave_up` and stops. If the alarm could not
+  be scheduled at all (the ticket is stored, nothing retries), a repeated
   `create_escalation_ticket` re-arms it.
 - **`CaseWriter`** (type `CaseWriter`, binding `CASE_WRITER`) is one
   instance per ticket id — the instance named by the ticket id. Its
   `enqueue` stores the entry, arms the writer's alarm for now, is
   idempotent for the same ticket, and returns at once: the bucket is never
-  touched on the hand-off path. Its alarm does the `put`, retries with
+  touched on the hand-off path, and the enqueue resolves (or throws)
+  only once the alarm is armed. Its alarm does the `put`, retries with
   backoff — 5 s, 30 s, 2 min, then every 10 min, at most 24 h from
   creation, after which it logs `case_file_gave_up` and stops — and clears
   the entry; that is the code moved out of `CallSession`, not copied. After

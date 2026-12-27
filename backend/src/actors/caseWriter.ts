@@ -50,6 +50,11 @@ export class CaseWriter extends StatefulActor {
   // ticket — a redelivered enqueue must not queue a second put, restart the
   // retry schedule, or rewrite a stored file. The instance is named by the
   // ticket id, so "same ticket" is the only enqueue this actor ever sees.
+  //
+  // An enqueue is acknowledged only once the entry is stored AND this
+  // actor's alarm is armed: if `setAlarm` fails, the error reaches the
+  // caller, whose outbox keeps its entry and retries — otherwise the entry
+  // would sit here with nothing to deliver it.
   async enqueue(entry: PendingCaseFile): Promise<{ enqueued: true }> {
     const state = await this.load();
     if (state.stored !== null && state.stored.ticket_id === entry.ticket_id) {
@@ -58,12 +63,8 @@ export class CaseWriter extends StatefulActor {
     if (state.pending !== null && state.pending.ticket_id === entry.ticket_id) {
       // Already queued with its own schedule. If its alarm went missing (a
       // failed setAlarm left it stranded), a redelivered enqueue re-arms it.
-      try {
-        const armed = await this.ctx.storage.getAlarm();
-        if (armed === null) await this.ctx.storage.setAlarm(Date.now());
-      } catch {
-        // the next redelivery can try again
-      }
+      const armed = await this.ctx.storage.getAlarm();
+      if (armed === null) await this.ctx.storage.setAlarm(Date.now());
       return { enqueued: true };
     }
     await this.ctx.storage.put(CASE_WRITER_STATE_KEY, {
@@ -71,18 +72,7 @@ export class CaseWriter extends StatefulActor {
       attempts: 0,
       stored: state.stored,
     });
-    try {
-      await this.ctx.storage.setAlarm(Date.now());
-    } catch (err) {
-      logLine("error", "case_file_alarm_failed", {
-        request_id: null,
-        trace_id: entry.conversation_id,
-        ticket_id: entry.ticket_id,
-        outcome: "error",
-        duration_ms: 0,
-        error: errorMessage(err),
-      });
-    }
+    await this.ctx.storage.setAlarm(Date.now());
     return { enqueued: true };
   }
 

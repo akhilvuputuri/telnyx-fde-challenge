@@ -256,12 +256,14 @@ export class CallSession extends StatefulActor {
 
   // The outbox hand-off (spec 31): hand the pending case file to the
   // ticket's CaseWriter — the instance named by the ticket id — and clear
-  // the entry when that is acknowledged. A failed hand-off is retried with
-  // the same backoff as the put itself (5 s, 30 s, 2 min, then every 10 min,
-  // at most 24 h from creation), after which the entry is cleared and the
-  // giving-up is logged. The slow object-storage put itself lives in the
-  // CaseWriter, so this conversation's own actor is never held up by the
-  // bucket.
+  // the entry when that is acknowledged, i.e. only once the writer holds
+  // the entry AND its own alarm is armed (anything else throws, so a lost
+  // or un-armed hand-off can never clear the outbox). A failed hand-off is
+  // retried with the same backoff as the put itself (5 s, 30 s, 2 min, then
+  // every 10 min, at most 24 h from creation), after which the entry is
+  // cleared and the giving-up is logged. The slow object-storage put itself
+  // lives in the CaseWriter, so this conversation's own actor is never held
+  // up by the bucket.
   //
   // After the enqueue wait the state is read again, and only the pending
   // entry is changed, and only if it still belongs to this ticket — the
