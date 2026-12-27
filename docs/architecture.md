@@ -1,11 +1,12 @@
 # Architecture
 
-Three moving parts: the Telnyx assistant (defined as code in `assistant/`), the
-hotline backend (one Telnyx Edge Compute function, `backend/`), and the watchdog
-(a second Edge Compute function, `watchdog/`, that watches the backend from the
-outside). Everything below is what the code does; where a behaviour was measured
-rather than assumed, [`backend/FINDINGS.md`](../backend/FINDINGS.md) has the
-measurement.
+Four moving parts: the Telnyx assistant (defined as code in `assistant/`), the
+hotline backend (one Telnyx Edge Compute function, `backend/`), the watchdog
+(a second Edge Compute function, `watchdog/`, that watches the backend from
+the outside), and `parcel-trace` (`trace/`), a third Edge Compute function
+that renders one call's spans from the shared actor. Everything below is what
+the code does; where a behaviour was measured rather than assumed,
+[`backend/FINDINGS.md`](../backend/FINDINGS.md) has the measurement.
 
 ## Component diagram
 
@@ -45,6 +46,11 @@ flowchart TB
     wpage["GET / status page (HTML, 10 s refresh)<br>GET /status.json (200 up, 503 down or stale)<br>GET /start (idempotent arm)"]
   end
 
+  subgraph tracefn["Edge Compute function parcel-trace"]
+    direction TB
+    tpage["GET /trace/<uuid> (HTML timeline, 3 s auto-refresh)<br>GET /trace/<uuid>.json<br>GET /health/liveness, /readiness"]
+  end
+
   operator["Operator"]
   secs["Org secrets<br>MCP_TOKEN, TELNYX_PUBLIC_KEY<br>(injected at deploy time)"]
 
@@ -63,10 +69,12 @@ flowchart TB
   wh --> mactor
   session -.->|"alarm hands the pending case file<br>to the ticket's CaseWriter"| writer
   writer -.->|"alarm writes cases/<id>.json<br>(retries up to 24 h, then gives up)"| bucket
+  tpage -.->|"reads spans through CALL_TRACE<br>(same actor type, one durable state)"| session
   wactor -->|"GET /health/deep, GET /metrics.json<br>POST /mcp with no token, unsigned POST /webhook/variables"| health
   wactor -.->|"ALERT_URL is not configured: alerts are logged only"| operator
   operator --> health
   operator --> wpage
+  operator --> tpage
   secs -.-> mcp
   secs -.-> wh
 ```
@@ -97,6 +105,12 @@ Notes on the component diagram:
   measured on 27 December 2026, `conversation_id_source` was `telnyx`), and
   `{{variables}}` the platform cannot fill arrive as their
   literal text, so the backend pattern-matches and rejects placeholders.
+- `parcel-trace` (`trace/`) ships no actor class. Its `telnyx.toml` binds the
+  same actor type under its own binding name (`CALL_TRACE` → `CallSession`),
+  and the stub type in its code exposes only `trace()`, so the reference
+  cannot write even by accident. Both functions talk to one durable actor and
+  its state — no copy, no sync, no second store: a write through the backend's
+  binding is visible to a read through this binding immediately.
 - The watchdog talks only to the hotline's public URLs — the same paths a caller's
   assistant would use — and shares no deployment with it. `/status.json` answering
   503 when down or stale is what an outside uptime service can watch.
@@ -168,6 +182,44 @@ Chat conversations have no stored variables, so `verify`'s LLM edges route those
 cases instead; their conditions are pinned to the exact fragment of the latest
 `verify_caller` result, because the model once took a locked edge after a result
 that was not a lock (see [debugging-story.md](debugging-story.md)).
+
+Each hop in the sequence — the webhook and every tool call — leaves a span in
+the shared `CallSession` actor (one span per hop, with its dependency timings;
+the ticket's `CaseWriter` adds one `storage` span per put attempt). The
+`parcel-trace` function renders them: `/trace/<conversation id>` is an HTML
+timeline that auto-refreshes every 3 s, so a live call can be watched building
+up; `/trace/<uuid>.json` is the same spans as JSON. The spans carry no personal
+data by construction (the owner rebuilds each one from a fixed field whitelist,
+and a test runs every tool with the seed data to assert it).
+
+## Why each kind of storage — and why separate functions
+
+Four places things could live; each does exactly one job here.
+
+- **Stateful Actors** hold every value that must be correct under concurrency.
+  A read-modify-write (failure counts, slot capacity, holds) is serialised per
+  actor instance, so two callers can never both take the last place, and the
+  timers (alarms) run in the same serialised loop — the `DeliverySlot` expiry,
+  the `CaseWriter` retries, the watchdog's 20 s tick. Warm round trip 11-12 ms;
+  a cold placement is ~685 ms, which is why the webhook warms the session actor
+  with its parallel span write.
+- **KV** holds the one value that is read on every request, written rarely, and
+  tolerates a stale read: the feature flags (`flags/v1`). KV reads here measure
+  644 ms to about 1.2 s and KV has no transactions, so anything that needs
+  serialisation or a transaction does not belong there.
+- **Object storage** holds the case files: written once per ticket, read by
+  people (`GET /cases/<ticket_id>`), kept after the call state is gone, never
+  queried or updated in place. Not the actor (it must outlive the conversation)
+  and not KV (blob-shaped, write-once, no in-place edits). The put is slow
+  (measured 1.9-3.4 s), which is exactly why it belongs to the `CaseWriter`
+  actor that owns nothing else.
+- **Separate functions** are for code, not state. The watchdog must fail, deploy
+  and be paged independently of the hotline it watches. The trace reference must
+  not be able to write: its stub type exposes only `trace()`, and it keeps its
+  own release cadence, logs and failure domain. Sharing the actor type
+  (`CALL_TRACE` → `CallSession`) gives both one durable state with no copy to
+  keep in step — the reasoning in more detail in
+  [`trace/README.md`](../trace/README.md#why-sharing-beats-the-alternatives).
 
 ## Workflow diagrams
 
