@@ -72,7 +72,10 @@ over a phone line.
 
 Three deployments. The assistant runs on the Telnyx assistant platform; the hotline
 backend and the watchdog are separate Telnyx Edge Compute functions, so the watchdog
-shares no deployment with what it watches.
+shares no deployment with what it watches. A fourth function, `parcel-trace`
+([`trace/`](trace/README.md)), is a read-only reference for the backend's shared
+`CallSession` actor: it renders one call's whole path — the webhook hop, each tool
+call, each dependency timing — from spans the backend records during the call.
 
 ```mermaid
 flowchart LR
@@ -250,6 +253,11 @@ double-booked lives in an actor.
   webhook line carries one of them as `trace_id`, so the logs of one call join up.
   An authenticated `tools/call` with no usable conversation id logs
   `conversation_id_missing` at level error.
+- **Per-call traces**: the backend records one span per hop into the shared
+  `CallSession` actor (no personal data by construction; writes capped at
+  250 ms, logged as `trace_dropped` when they would take longer). The
+  `parcel-trace` reference function ([`trace/`](trace/README.md)) reads them
+  back as JSON or a phone-readable HTML timeline.
 - **`GET /health/deep`**: live check of a KV read, an actor round trip and an
   in-process MCP `tools/list` (each under a 3 s timeout), with per-dependency
   latency in the response.
@@ -317,7 +325,7 @@ token value for the MCP server. (The backend and watchdog run on the platform af
 an esbuild bundle; local `npm install` is for the MCP SDK, tests and type checks.)
 
 ```bash
-# 0. The three projects are already identified in their telnyx.toml files;
+# 0. The projects are already identified in their telnyx.toml files;
 #    on a fresh account a couple of identifiers will change (KV namespace id,
 #    func ids). KV namespace first, id goes into backend/telnyx.toml:
 telnyx-edge storage kv create --name parcel-hotline-kv
@@ -327,9 +335,13 @@ telnyx-edge secrets add MCP_TOKEN "<bearer token you generated>"
 telnyx-edge secrets add TELNYX_PUBLIC_KEY "$(curl -s -H "Authorization: Bearer $TELNYX_API_KEY" \
   https://api.telnyx.com/v2/public_key | jq -r .data.public)"
 
-# 2. Hotline backend: typecheck, 132 unit tests, ship (ship takes 1-3 minutes and
+# 2. Hotline backend: typecheck, 151 unit tests, ship (ship takes 1-3 minutes and
 #    must outlive a short command timeout; killing it does not abort the deploy)
 cd backend && npm install && npx tsc --noEmit && npm test && telnyx-edge ship && cd ..
+
+# 2b. Trace reference (after the backend ships: it reads the actor the backend
+#     owns; ships no actor class itself)
+cd trace && npm install && npm test && npm run typecheck && telnyx-edge ship && cd ..
 
 # 3. Watchdog: 62 unit tests + typecheck, ship, arm it
 cd watchdog && npm install && npm test && npm run typecheck && telnyx-edge ship && cd ..
@@ -352,7 +364,8 @@ node --experimental-strip-types assistant/chat-test.ts    # needs TELNYX_API_KEY
 ```
 
 Per-project details: [`backend/README.md`](backend/README.md),
-[`assistant/README.md`](assistant/README.md), [`watchdog/README.md`](watchdog/README.md).
+[`assistant/README.md`](assistant/README.md), [`watchdog/README.md`](watchdog/README.md),
+[`trace/README.md`](trace/README.md).
 
 ## How it was built
 
